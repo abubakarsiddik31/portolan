@@ -14,6 +14,7 @@
   <a href="https://github.com/abubakarsiddik31/portolan/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-0E3B33" alt="License"></a>
   <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-compatible-0E3B33" alt="MCP"></a>
   <img src="https://img.shields.io/badge/status-alpha-E7C987" alt="Alpha">
+  <a href="https://m8ven.ai/mcp/abubakarsiddik31-portolan-67kfs4?s=readme"><img src="https://m8ven.ai/badge/mcp/abubakarsiddik31-portolan-67kfs4?v=10820c7919e9fd028406d914cec51f80" alt="M8ven Score"></a>
 </p>
 
 Portolan turns a website into a **map an agent can call**: the site's states,

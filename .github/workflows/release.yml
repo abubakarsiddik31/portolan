@@ -43,11 +43,13 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      # Only after a publish: with changesets pending, the action leaves the
-      # release branch checked out with bumped versions, and tagging that
-      # would mark an unpublished commit as the release.
+      # Only with no changesets pending: then the checkout is main with the
+      # released versions. With changesets pending, the action leaves the
+      # version branch checked out, and tagging that would mark an unmerged
+      # commit as the release. (`published` is not usable: changeset v3 no
+      # longer prints the "New tag:" lines the action reads it from.)
       - name: Create umbrella release
-        if: steps.changesets.outputs.published == 'true'
+        if: steps.changesets.outputs.hasChangesets == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

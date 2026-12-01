@@ -87,7 +87,7 @@ coverage  print mapped vs missing capabilities (--json for machine output;
           --older-than 7d lists entries no crawl has seen recently;
           --diff <v3|git-ref> [--fail-on missing,stale] [--markdown file] shows what changed
           since a published version or a git ref, and exits 1 on a listed regression)
-capability add|set   record a capability manually (--page --name --kind
+capability add|set   record a capability manually (--page --name --kind button|form
           --status missing|excluded --reason, or --id --status for set)
 
 Options (build, update):
@@ -97,7 +97,6 @@ Options (build, update):
   --routes <file>        routes the app has (one path per line, or a JSON array)
   --routes-from <fw>     read the route table from source: react-router, next, sveltekit
   --src <dir>            source directory for --routes-from (default src)
-  --explore              click safe buttons to find routes only a button reaches
   --base-url <url>       origin to verify against (default: --url origin)
   --max-pages <n>        pages to crawl
   --state <id>           (update) re-crawl and re-verify only this state (repeatable;
@@ -138,22 +137,6 @@ Rules for what must not be mapped or run unattended live in the same file:
 A rule matches a control's label, or a request its run fired. cost and
 destructive rules keep an op out of verification unless --allow-cost is passed.`,
 
-  compile: `portolan compile <trace...> --map <file> [options]
-
-Compile recorded traces into candidate ops, verify them, and publish the ones
-that pass as a new map version. A segment the map does not cover is named from
-its recorded actions.
-
-Options:
-  --map <file>           the map to extend (required)
-  --trace <file>         a recorded trace (repeatable; or pass files directly)
-  --base-url <url>       origin to capture and verify against
-  --outcome-checks <f>   JSON {op name: read op that proves the write}
-  --params <file>        parameter sets per op, three or more each
-  --verify-writes        also verify writes (they run for real)
-${BROWSER_FLAGS}
-${CONFIG_FLAG}`,
-
   verify: `portolan verify --map <file> --params <file> [options]
 
 Run a map's ops on a fresh session and report which pass.
@@ -177,16 +160,9 @@ Options:
   --gotcha <text>        a gotcha to record (repeatable)
 ${CONFIG_FLAG}`,
 
-  bench: `portolan bench [suite] [options]
-
-Run a benchmark suite from the source checkout.
-
-Options:
-  --list                 list the available suites`,
-
   doctor: `portolan doctor [options]
 
-Diagnose the browser, config, providers, and clients.
+Diagnose the browser, config, and clients.
 
 Options:
   --json                 machine-readable report`,

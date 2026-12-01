@@ -48,7 +48,7 @@ portolan map build --site careerkor \
   --verify --publish
 ```
 
-The same file works for `portolan verify`, `portolan compile`, and the MCP
+The same file works for `portolan verify` and the MCP
 runtime (`PORTOLAN_STORAGE_STATE` or `storageState` in the config). A different
 account means a new file.
 
@@ -99,13 +99,13 @@ Then `portolan map build --site herbie` compiles the trace into candidates.
 ## Reaching routes a link does not
 
 Discovery follows links. A single-page app often navigates with buttons, list rows, and
-workspace switchers, so pages behind them never get crawled. Three flags close the gap:
+workspace switchers, so pages behind them never get crawled. Two flags close the gap:
 
 ```bash
 portolan map build --site app \
   --url http://localhost:5173/admin --url http://localhost:5173/app \
   --routes-from react-router --src ./src \
-  --explore --verify --publish
+  --verify --publish
 ```
 
 - Repeat `--url` to crawl several entry points in one discovery, so a page is not marked
@@ -115,10 +115,6 @@ portolan map build --site app \
   crawled directly; at the end `N routes not reached: ...` lists the ones no page matched.
   The react-router reader finds `path="..."` and `path: "..."` strings, so a nested
   relative path is read as written.
-- `--explore` clicks buttons during discovery, only ones no policy rule matches (the
-  shipped rules and `policies/<site>.json`, plus `--exclude`), never one inside a form, and
-  reloads the page after each click. A click that lands on a new route is queued and
-  recorded as a `go_<button>` op.
 
 ## Record the gaps without an agent loop
 
@@ -397,15 +393,17 @@ initial document is not reported as a broken locator.
 
 ## Compile from traces
 
-Collect fallback traces from real runs, then compile them into a new map
-version:
+Collect fallback traces from real runs, then compile them into the site's map
+with `map build`. It builds on the site's published map (there is no `--map` file
+to pick), and verification, not a live capture at compile time, proves each op:
 
 ```bash
-portolan compile run-1.json run-2.json \
-  --map .portolan/maps/store/v0.json \
+portolan map build --site store \
+  --traces-dir .portolan/state/traces \
   --base-url https://store.example \
   --params store.params.json \
-  --outcome-checks store.outcomes.json
+  --outcome-checks store.outcomes.json \
+  --verify --publish
 ```
 
 The compiler proposes candidates, verifies them, and publishes only the ones that
@@ -427,8 +425,7 @@ holding at least three parameter sets for it:
 ```
 
 With one, a recorded write compiles to an `http` op. Without one it compiles to a
-`ui` op that replays the clicks. `map build` takes the same `--outcome-checks`,
-`--params`, and `--verify-writes` flags.
+`ui` op that replays the clicks.
 
 The map is versioned: a session pins one version, so a publish never changes the
 meaning of a call in flight.

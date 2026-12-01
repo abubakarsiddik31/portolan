@@ -22,7 +22,7 @@ older one.
 
 | Key | Type | Default | Used by | Meaning |
 |---|---|---|---|---|
-| `site` | string | `"site"` | `init`, `compile`, `export-skills` | Site name; `init` writes `.portolan/policies/<site>.json` and `.portolan/maps/<site>/`. |
+| `site` | string | `"site"` | `init`, `map`, `export-skills` | Site name; `init` writes `.portolan/policies/<site>.json` and `.portolan/maps/<site>/`. |
 | `maps` | string | `".portolan/maps"` | `serve`, `init` | Directory containing `maps/<site>/v<n>.json`. |
 | `skills` | string | `".portolan/skills"` | `export-skills`, `init` | Output directory for `portolan-<site>` skills. |
 | `policies` | string | `".portolan/policies"` | `init` | Directory containing `<site>.json` egress policies. |
@@ -30,12 +30,12 @@ older one.
 | `traces` | string | `".portolan/state/traces"` | `mcp`, `serve`, `map` | Directory for recorded traces (JSONL + HAR). `TRACES_DIR` overrides it. |
 | `host` | string | `"127.0.0.1"` | `serve` | Listen address. |
 | `port` | integer ≥ 0 | `4200` | `serve` | Listen port. `0` asks the OS for one. |
-| `baseUrl` | string | unset | `map`, `compile`, `verify` | Live site origin, used when `--url` or `--base-url` is not passed. |
-| `chrome` | string | unset | `map`, `compile`, `verify` | Chrome binary. Unset means `CHROME_PATH`, then the usual install paths. |
+| `baseUrl` | string | unset | `map`, `verify` | Live site origin, used when `--url` or `--base-url` is not passed. |
+| `chrome` | string | unset | `map`, `verify` | Chrome binary. Unset means `CHROME_PATH`, then the usual install paths. |
 | `start` | string | unset | `map` | Command that boots the app, e.g. `"npm run dev"`; used with `--verify`. |
-| `storageState` | string | unset | `map`, `verify`, `compile`, `mcp`, `serve` | Playwright storage-state file for pages behind auth. `PORTOLAN_STORAGE_STATE` overrides it. |
+| `storageState` | string | unset | `map`, `verify`, `mcp`, `serve` | Playwright storage-state file for pages behind auth. `PORTOLAN_STORAGE_STATE` overrides it. |
 | `environments` | object | `{}` | `qa`, `auth` | Named targets: `{ "<name>": { "baseUrl", "profiles": [..], "loginUrl"?, "writes"? } }`. `writes` defaults to `false`. Parsed strictly; see [QA](./QA.md#101-environments-and-sessions). |
-| `headless` | boolean | `true` | `compile`, `verify` | Run Chromium headless. `--headed` overrides it to `false`. |
+| `headless` | boolean | `true` | `map`, `verify` | Run Chromium headless. `--headed` overrides it to `false`. |
 | `sessionTtlMs` | integer ≥ 1 | `1800000` (30 min) | `serve` | Idle time after which a session is closed. |
 | `maxOpenSessions` | integer ≥ 1 | `100` | `serve` | A create at the cap returns `429 session_limit`. |
 | `cleanupIntervalMs` | integer ≥ 1 | `60000` (60 s) | `serve` | How often the expiry sweep runs. |
@@ -84,18 +84,11 @@ These are read in addition to the config file:
 | `PORTOLAN_AUTH_TOKEN` | unset | Bearer token for `serve`; required for a non-loopback bind unless `PORTOLAN_ALLOW_REMOTE=1`. |
 | `PORTOLAN_ALLOW_REMOTE` | unset | `1` opts a non-loopback bind in without a token. |
 | `PORTOLAN_<SITE>_<KEY>` | unset | Site-scoped credential, e.g. `PORTOLAN_STORE_API_KEY`. |
-| `ANTHROPIC_API_KEY` | unset | Anthropic provider for compile and repair. |
-| `OPENAI_API_KEY` | unset | OpenAI provider for compile and repair. |
-| `GEMINI_API_KEY` | unset | Gemini provider. |
-| `OLLAMA_HOST` | unset | Local Ollama endpoint. |
 | `DATABASE_PATH` | `.portolan/state/portolan.db` | Used by `start.ts` (the bare server process), not `portolan serve`. |
 | `TRACES_DIR` | `.portolan/state/traces` | Recorded traces for `mcp`, `serve`, and `map`. |
 | `PORTOLAN_STORAGE_STATE` | unset | Playwright storage-state file for authenticated pages. |
 | `PORTOLAN_HOME` | `~/.portolan` | Where `auth login --env` saves sessions (`sessions/<project>/<env>/<profile>.json`), outside the repository. |
 | `PORT` / `HOST` | `4200` / `127.0.0.1` | Used by `start.ts`, not `portolan serve`. |
-
-`portolan doctor` reports which provider variables are set without printing
-their values.
 
 ## Sync
 

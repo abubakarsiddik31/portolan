@@ -32,11 +32,11 @@ Setup
 1. Check Node version and Chrome/Chromium. Require Node >= 22.12. If either is missing, tell me what to install and stop.
 2. Install the Portolan CLI: npm install -g @abubakarsiddiik/portolan. If global installs are blocked, use npx @abubakarsiddiik/portolan for every command.
 3. Run portolan doctor and report the result.
-4. Ask me for the site name. Then run: portolan init --site <site>. This installs ./.portolan/skills/portolan-map/SKILL.md (how to build and keep the map complete) and ./.portolan/skills/portolan/SKILL.md (how to use it).
+4. Ask me for the site name and the app URL. Then run: portolan init --site <site> --url <app url>. This installs ./.portolan/skills/portolan-map/SKILL.md (how to build and keep the map complete) and ./.portolan/skills/portolan/SKILL.md (how to use it).
 5. Read ./.portolan/skills/portolan-map/SKILL.md and follow it until the map is complete and in sync. Do not ask me to write JSON.
    - Ask me only for the app URL (or read baseUrl from .portolan/config.json) and the dev-server command, if they are not obvious.
    - Build from the live app: portolan map build --maps ./.portolan/maps --site <site> --url <url> --verify --publish [--start "<dev command>"]
-   - For pages behind auth, run portolan auth login --url <sign-in page> --out ./.portolan/state/auth.json, add --storage-state ./.portolan/state/auth.json to every map command, and use the signed-in URL (e.g. /dashboard) as --url.
+   - For pages behind auth, run portolan auth login --url <sign-in page> --out ./.portolan/state/auth.json --wait-for <signed-in path, e.g. /dashboard>, add --storage-state ./.portolan/state/auth.json to every map command, and use the signed-in URL (e.g. /dashboard) as --url.
    - Inventory the app from BOTH the repository and the live app. Read routes, API handlers, forms, buttons, menus, and existing tests. If you have no repository access, browse the app itself and treat every page, link, form, and button you find as a capability.
    - You may use your own browser tool for reconnaissance. That does not record a Portolan trace. When a capability must become an op, record one run through Portolan's MCP browser tools: open_url(url, intent) or open_site(site) -> fallback_begin -> view/act/read -> fallback_done. Then rebuild with --traces-dir. A run in your own browser tool cannot become an op.
    - Add capabilities the crawl cannot see: portolan map capability add --maps ./.portolan/maps --site <site> --page <page> --kind button --name "<label>" --source code. Omit --source for capabilities you found by browsing.

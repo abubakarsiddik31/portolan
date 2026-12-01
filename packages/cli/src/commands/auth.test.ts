@@ -42,14 +42,14 @@ function fakeEngine(
 }
 
 describe("runAuthLogin", () => {
-  it("saves the session after the URL leaves the sign-in page", async () => {
+  it("saves the session once the --wait-for path is reached", async () => {
     const dir = tempDir();
     const out = join(dir, "auth.json");
     const storage: { path?: string; closed: boolean } = { closed: false };
     let url = "https://app.test/sign-in";
 
     const result = await runAuthLogin(
-      { url: "https://app.test/sign-in", out },
+      { url: "https://app.test/sign-in", out, waitFor: "/dashboard" },
       {
         launch: (async () => fakeEngine(() => url, storage)) as never,
         now: () => {
@@ -71,12 +71,17 @@ describe("runAuthLogin", () => {
     expect(storage.closed).toBe(true);
   });
 
-  it("times out when the page never leaves sign-in", async () => {
+  it("times out when the --wait-for path never appears", async () => {
     let now = 0;
 
     await expect(
       runAuthLogin(
-        { url: "https://app.test/sign-in", out: join(tempDir(), "auth.json"), timeoutMs: 1000 },
+        {
+          url: "https://app.test/sign-in",
+          out: join(tempDir(), "auth.json"),
+          timeoutMs: 1000,
+          waitFor: "/dashboard",
+        },
         {
           launch: (async () =>
             fakeEngine(() => "https://app.test/sign-in", { closed: false })) as never,
@@ -105,49 +110,35 @@ describe("runAuthLogin, a start URL that redirects to sign-in", () => {
     };
   }
 
-  it("waits on the sign-in page it landed on instead of saving at once", async () => {
+  it("refuses to guess when nothing says what signed in looks like", async () => {
+    // The redirect to sign-in changes the URL before anyone signs in, so a URL
+    // change alone would save an empty session (#191).
+    const page = walk(["https://app.test/sign-in", "https://app.test/dashboard"]);
+
+    await expect(
+      runAuthLogin(
+        { url: "https://app.test/", out: join(tempDir(), "auth.json") },
+        {
+          launch: (async () => {
+            throw new Error("a browser must not open");
+          }) as never,
+          sleep: page.sleep,
+          log: () => undefined,
+        },
+      ),
+    ).rejects.toThrow(/--wait-for/);
+    expect(page.polls()).toBe(0);
+  });
+
+  it("matches --wait-for on the app's own host, with or without a trailing slash", async () => {
     const page = walk([
+      "https://idp.test/titles",
       "https://app.test/sign-in",
-      "https://app.test/sign-in",
-      "https://app.test/dashboard",
+      "https://app.test/titles/",
     ]);
 
     await runAuthLogin(
-      { url: "https://app.test/", out: join(tempDir(), "auth.json") },
-      {
-        launch: (async () => fakeEngine(page.current, { closed: false })) as never,
-        sleep: page.sleep,
-        log: () => undefined,
-      },
-    );
-
-    expect(page.polls()).toBe(2);
-  });
-
-  it("counts a return to the start path as signed in", async () => {
-    const page = walk(["https://app.test/sign-in", "https://app.test/"]);
-
-    await runAuthLogin(
-      { url: "https://app.test/", out: join(tempDir(), "auth.json") },
-      {
-        launch: (async () => fakeEngine(page.current, { closed: false })) as never,
-        sleep: page.sleep,
-        log: () => undefined,
-      },
-    );
-
-    expect(page.polls()).toBe(1);
-  });
-
-  it("does not count a hop to an identity provider as signed in", async () => {
-    const page = walk([
-      "https://app.test/sign-in",
-      "https://idp.test/authorize",
-      "https://app.test/home",
-    ]);
-
-    await runAuthLogin(
-      { url: "https://app.test/", out: join(tempDir(), "auth.json") },
+      { url: "https://app.test/", out: join(tempDir(), "auth.json"), waitFor: "/titles" },
       {
         launch: (async () => fakeEngine(page.current, { closed: false })) as never,
         sleep: page.sleep,

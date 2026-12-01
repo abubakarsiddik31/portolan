@@ -44,9 +44,8 @@ function status(report: ReturnType<typeof doctor>, name: string): string {
 }
 
 describe("runDoctor", () => {
-  it("passes when the browser, config, provider, and a client are ready", () => {
+  it("passes when the browser, config, and a client are ready", () => {
     const report = doctor({
-      env: { ANTHROPIC_API_KEY: "sk-live" },
       files: {
         [CONFIG]: JSON.stringify({ database: "portolan.db" }),
         [CURSOR]: JSON.stringify({ mcpServers: { portolan: { command: "portolan" } } }),
@@ -58,7 +57,6 @@ describe("runDoctor", () => {
       "node",
       "browser",
       "config",
-      "providers",
       "clients",
     ]);
     expect(report.checks.every((check) => check.status === "ok")).toBe(true);
@@ -92,19 +90,6 @@ describe("runDoctor", () => {
     expect(config).toMatchObject({ status: "warn", fix: "run portolan migrate" });
   });
 
-  it("lists configured providers without printing their values", () => {
-    const report = doctor({ env: { ANTHROPIC_API_KEY: "sk-secret", OLLAMA_HOST: "local" } });
-    const providers = report.checks.find((check) => check.name === "providers");
-
-    expect(providers?.status).toBe("ok");
-    expect(providers?.detail).toBe("configured: anthropic, ollama");
-    expect(JSON.stringify(report)).not.toContain("sk-secret");
-  });
-
-  it("warns when no provider is configured", () => {
-    expect(status(doctor(), "providers")).toBe("warn");
-  });
-
   it("warns when a client exists but does not mention portolan", () => {
     const report = doctor({
       files: { [CLAUDE]: JSON.stringify({ mcpServers: { other: {} } }) },
@@ -131,7 +116,6 @@ describe("formatDoctor", () => {
   it("prints one line per check and a summary", () => {
     const text = formatDoctor(
       doctor({
-        env: { OPENAI_API_KEY: "sk-live" },
         files: {
           [CONFIG]: "{}",
           [CURSOR]: JSON.stringify({ portolan: {} }),
@@ -142,7 +126,7 @@ describe("formatDoctor", () => {
     expect(text).toContain("portolan doctor");
     expect(text).toContain("browser");
     expect(text).toContain("config");
-    expect(text).toContain("providers");
+    expect(text).not.toContain("providers");
     expect(text).toContain("clients");
     expect(text).toContain("all checks passed");
   });

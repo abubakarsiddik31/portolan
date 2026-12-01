@@ -360,51 +360,10 @@ describe("discoverDom entry points, routes and exploration", () => {
     expect(result.pages.sort()).toEqual(["admin", "profile"]);
     expect(result.unreached).toEqual(["/app/kb/:id/files"]);
   });
-
-  it("clicks a safe button, records the route it reaches, and never a blocked one", async () => {
-    const buttons = [
-      node({ nodeId: "back", role: "button", name: "Back to workspace" }),
-      node({ nodeId: "del", role: "button", name: "Delete everything" }),
-    ];
-    const clicked: string[] = [];
-    let at = "/admin";
-    const refsFor = (nodes: SemanticNode[]) => ({
-      byNode: new Map(nodes.map((n) => [n.nodeId, { ref: `r_${n.nodeId}` }])),
-    });
-    const substrate = {
-      goto: async (url: string) => {
-        at = new URL(url).pathname;
-        const snapshot = shell(at, at === "/admin" ? buttons : []);
-        return { snapshot, refs: refsFor(snapshot.nodes) };
-      },
-      act: async (request: { ref: string }) => {
-        clicked.push(request.ref);
-        at = "/app/kb/9";
-        return { ok: true, url: `http://app.test${at}` };
-      },
-    } as unknown as Substrate;
-
-    const result = await discoverDom({
-      site: "app",
-      url: "http://app.test/admin",
-      substrate,
-      explore: { safe: (name) => !/delete/i.test(name) },
-    });
-
-    expect(clicked).toEqual(["r_back"]);
-    const nav = result.proposals.find((proposal) => proposal.op.name === "go_back_to_workspace");
-    expect(nav?.op).toMatchObject({
-      from: ["admin"],
-      effect: "read",
-      post: [{ kind: "url", pattern: "^/app/kb/[^/]+$" }],
-      impls: [{ tier: "ui", steps: [{ do: "click" }] }],
-    });
-    expect(result.states.map((state) => state.id)).toContain("app_kb");
-  });
 });
 
 describe("icon-only controls", () => {
-  it("records them by icon, with an icon locator, and never explores them", async () => {
+  it("records them by icon, with an icon locator", async () => {
     const children = [
       node({ nodeId: "gear", role: "link", icon: "settings", attributes: { href: "/settings" } }),
       node({ nodeId: "bin", role: "button", icon: "trash" }),
@@ -440,7 +399,6 @@ describe("icon-only controls", () => {
       site: "app",
       url: "http://app.test/",
       substrate,
-      explore: { safe: () => true },
     });
 
     expect(clicked).toEqual([]);

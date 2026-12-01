@@ -260,6 +260,10 @@ async function recordOne(
       url: result.url,
       effects: result.effects,
       delta: result.delta,
+      // The compiler takes an op's from and to states from these. Without
+      // them every recorded op started on "root" and failed its precondition.
+      before_state: stateIdOf(page, states),
+      after_state: stateAt(result.url, states) ?? stateIdOf(page, states),
     };
     const trace: Trace = {
       scope_id: randomUUID(),
@@ -338,7 +342,62 @@ function knownStates(mapDir: string, input: RecordGapsInput): StateKnowledge {
 }
 
 /** The concrete URL of a state: its template filled from a param set seen for it. */
+/**
+ * The state id a `--page` names: the id itself, or the state a path such as
+ * "/titles" belongs to. A path no state has, or an unknown id once states are
+ * known, is refused with the ids to use.
+ */
+export function resolvePage(mapsDir: string, site: string, page: string): string {
+  const states = knownStates(join(mapsDir, site), { mapsDir, site } as RecordGapsInput);
+  const ids = [...states.urls.keys()];
+  if (page.startsWith("/")) {
+    const id = stateAt(page, states);
+    if (id !== undefined) return id;
+    throw new Error(
+      `no state has the path "${page}"; --page takes a state id${ids.length > 0 ? `: ${ids.join(", ")}` : " (run map build first)"}`,
+    );
+  }
+  if (ids.length > 0 && !states.urls.has(page)) {
+    throw new Error(`no state "${page}"; --page takes a state id: ${ids.join(", ")}`);
+  }
+  return page;
+}
+
+/** A state id, or the id of the state a path like "/titles" belongs to. */
+function stateIdOf(page: string, states: StateKnowledge): string {
+  return page.startsWith("/") ? (stateAt(page, states) ?? page) : page;
+}
+
+/** The known state whose URL template matches this URL or path. */
+function stateAt(url: string, states: StateKnowledge): string | undefined {
+  let path: string;
+  try {
+    path = new URL(url, "http://x.invalid").pathname;
+  } catch {
+    return undefined;
+  }
+  const trimmed = path.length > 1 ? path.replace(/\/+$/, "") : path;
+  for (const [id, template] of states.urls) {
+    const pattern = template.split("?")[0]?.replace(/\/+$/, "") || "/";
+    const regex = new RegExp(
+      `^${pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/:[a-zA-Z0-9_]+/g, "[^/]+")}$`,
+    );
+    if (regex.test(trimmed)) return id;
+  }
+  return undefined;
+}
+
 function stateUrl(id: string, states: StateKnowledge, origin: string): string | { error: string } {
+  if (id.startsWith("/")) {
+    // An older ledger may name the page by path; use the state it belongs to.
+    const known = stateAt(id, states);
+    if (known === undefined) {
+      return {
+        error: `no state has the path "${id}"; use a state id: ${[...states.urls.keys()].join(", ")}`,
+      };
+    }
+    id = known;
+  }
   const template = states.urls.get(id);
   if (template === undefined) return { error: `no URL known for state "${id}"` };
 

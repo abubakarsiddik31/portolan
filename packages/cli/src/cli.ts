@@ -33,7 +33,7 @@ import { runMcp, watchPortFrom } from "./commands/mcp.js";
 import { runMigrate } from "./commands/migrate.js";
 import { blockedHosts, runPolicyAllow } from "./commands/policy.js";
 import { runQa } from "./commands/qa.js";
-import { runRecordGaps } from "./commands/record.js";
+import { resolvePage, runRecordGaps } from "./commands/record.js";
 import { runServe } from "./commands/serve.js";
 import { formatStatus, mapStatus } from "./commands/status.js";
 import { runSync } from "./commands/sync.js";
@@ -338,12 +338,15 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           };
 
           if (sub === "add") {
-            const page = stringFlag(args, "page");
+            const pageFlag = stringFlag(args, "page");
             const name = stringFlag(args, "name");
             const kind = stringFlag(args, "kind") ?? "button";
-            if (page === undefined || name === undefined) {
+            if (pageFlag === undefined || name === undefined) {
               throw new Error("map capability add needs --page and --name");
             }
+            // A path is accepted and stored as the state it belongs to; record
+            // and coverage key on state ids.
+            const page = resolvePage(mapsDir, site, pageFlag);
             // A link capability comes from the crawl, keyed by the state it opens;
             // a route the crawl cannot reach belongs in --routes or --url.
             if (kind !== "button" && kind !== "form") {

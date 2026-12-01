@@ -112,13 +112,52 @@ describe("runDoctor", () => {
   });
 });
 
+describe("clients check", () => {
+  const server = { command: "npx", args: ["-y", "@abubakarsiddiik/portolan", "mcp"] };
+
+  it("does not pass because another project, or the folder name, mentions portolan", () => {
+    const report = doctor({
+      files: {
+        [CLAUDE]: JSON.stringify({
+          projects: {
+            "/Users/ada/portolan": { mcpServers: {} },
+            "/work/other": { mcpServers: { portolan: server } },
+          },
+        }),
+      },
+    });
+    expect(status(report, "clients")).toBe("warn");
+  });
+
+  it("passes for this project's entry, a user-wide server, or the project's .mcp.json", () => {
+    const local = { projects: { [CWD]: { mcpServers: { portolan: server } } } };
+    expect(status(doctor({ files: { [CLAUDE]: JSON.stringify(local) } }), "clients")).toBe("ok");
+
+    const user = { mcpServers: { portolan: server } };
+    expect(status(doctor({ files: { [CLAUDE]: JSON.stringify(user) } }), "clients")).toBe("ok");
+
+    const project = { mcpServers: { maps: server } };
+    expect(
+      status(doctor({ files: { [join(CWD, ".mcp.json")]: JSON.stringify(project) } }), "clients"),
+    ).toBe("ok");
+  });
+
+  it("reads a Codex TOML server table", () => {
+    const codex = join(HOME, ".codex/config.toml");
+    const toml = '[mcp_servers.portolan]\ncommand = "portolan"\nargs = ["mcp"]\n';
+    expect(status(doctor({ files: { [codex]: toml } }), "clients")).toBe("ok");
+    const unrelated = '[projects."/work/portolan"]\ntrust_level = "trusted"\n';
+    expect(status(doctor({ files: { [codex]: unrelated } }), "clients")).toBe("warn");
+  });
+});
+
 describe("formatDoctor", () => {
   it("prints one line per check and a summary", () => {
     const text = formatDoctor(
       doctor({
         files: {
           [CONFIG]: "{}",
-          [CURSOR]: JSON.stringify({ portolan: {} }),
+          [CURSOR]: JSON.stringify({ mcpServers: { portolan: { command: "portolan" } } }),
         },
       }),
     );

@@ -118,6 +118,8 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
   const tasks: DraftTask[] = [];
   const visited: string[] = [];
   const empty: NonNullable<DomDiscovery["empty"]> = [];
+  /** States that have had a page visit, so later visits narrow their marks. */
+  const marked = new Set<string>();
   const pages = new Set<string>();
   const surface: SurfaceAction[] = [];
   const apiCalls: ApiCall[] = [];
@@ -176,8 +178,25 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
       empty.push({ url: snapshot.url, code: why.code, reason: why.message });
     }
     const index = indexNodes(snapshot.nodes);
+
+    // An error or not-found page links back to home and little else. Mapping
+    // those links publishes ops that prove nothing (#197's open_home).
+    const failure = errorPage(snapshot);
+    if (failure !== undefined) {
+      tasks.push({
+        id: `task_${tasks.length + 1}`,
+        kind: "resolve_route",
+        source: "dom",
+        message: `${current.pathname} looks like an error page ("${failure}"); its links and forms were not mapped`,
+      });
+      continue;
+    }
+
     const from = stateFor(snapshot.url, states);
     pages.add(from.id);
+    // A state gets marks only from pages that are what they claim to be: not
+    // a sign-in page the crawl was redirected to.
+    if (why?.code !== "sign_in") markState(from, snapshot, marked);
 
     // What loading the page asked the backend for.
     for (const effect of (await options.substrate.drainApiCalls?.()) ?? []) {
@@ -706,6 +725,47 @@ function landmarkOf(node: SemanticNode, index: NodeIndex): string | undefined {
     current = index.parents.get(current);
   }
   return undefined;
+}
+
+/**
+ * What proves a page is this state: its main heading, or failing that a named
+ * landmark. The first visit proposes them; every later visit of the same state
+ * (another `/titles/:id`) keeps only the marks it also shows, so a heading that
+ * names the record ("Title 4") is dropped rather than baked into the state.
+ */
+function markState(state: StateDef, snapshot: Snapshot, marked: Set<string>): void {
+  const shown = (role: string, name: string) =>
+    snapshot.nodes.some((node) => node.visible && node.role === role && node.name === name);
+
+  if (marked.has(state.id)) {
+    state.marks = state.marks.filter(
+      (mark) => mark.role !== undefined && mark.name !== undefined && shown(mark.role, mark.name),
+    );
+    return;
+  }
+  marked.add(state.id);
+
+  const headings = snapshot.nodes.filter(
+    (node) => node.visible && node.role === "heading" && node.name.trim().length > 0,
+  );
+  const top = headings.find((node) => node.properties.level === 1) ?? headings[0];
+  if (top !== undefined) {
+    state.marks = [{ role: "heading", name: top.name }];
+    return;
+  }
+  const landmark = snapshot.nodes.find(
+    (node) => node.visible && LANDMARKS.has(node.role) && node.name.trim().length > 0,
+  );
+  if (landmark !== undefined) state.marks = [{ role: landmark.role, name: landmark.name }];
+}
+
+const ERROR_HEADING =
+  /\b(404|not found|page not found|page (?:does not|doesn't) exist|something went wrong|an error occurred|access denied|forbidden)\b/i;
+
+/** The heading or title of a page that is an error page, or undefined. */
+function errorPage(snapshot: Snapshot): string | undefined {
+  const heading = pageHeading(snapshot);
+  return heading !== undefined && ERROR_HEADING.test(heading) ? heading : undefined;
 }
 
 function stateFor(url: string, states: Map<string, StateDef>): StateDef {

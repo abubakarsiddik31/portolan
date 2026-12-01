@@ -35,7 +35,7 @@ export type DoctorDeps = {
 
 type ClientCandidate = {
   name: string;
-  paths: (home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => string[];
+  paths: (home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, cwd: string) => string[];
 };
 
 const CLIENTS: ClientCandidate[] = [
@@ -50,7 +50,12 @@ const CLIENTS: ClientCandidate[] = [
   },
   {
     name: "claude-code",
-    paths: (home) => [join(home, ".claude.json"), join(home, ".claude/settings.json")],
+    // The project's .mcp.json first: a server configured there is this project's.
+    paths: (home, _env, _platform, cwd) => [
+      join(cwd, ".mcp.json"),
+      join(home, ".claude.json"),
+      join(home, ".claude/settings.json"),
+    ],
   },
   { name: "cursor", paths: (home) => [join(home, ".cursor/mcp.json")] },
   {
@@ -85,7 +90,7 @@ export function runDoctor(deps: DoctorDeps = {}): DoctorReport {
     checkNode(deps.nodeVersion ?? process.version),
     checkBrowser(deps.findChrome ?? findChrome, deps.chromeVersion ?? chromeVersion),
     checkConfig(env, cwd, exists, readFile),
-    checkClients(home, env, platform, exists, readFile),
+    checkClients(home, env, platform, cwd, exists, readFile),
   ];
 
   return {
@@ -215,6 +220,7 @@ function checkClients(
   home: string,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
+  cwd: string,
   exists: (path: string) => boolean,
   readFile: (path: string) => string,
 ): DoctorCheck {
@@ -222,16 +228,18 @@ function checkClients(
   const wired: string[] = [];
 
   for (const client of CLIENTS) {
-    for (const path of client.paths(home, env, platform)) {
+    for (const path of client.paths(home, env, platform, cwd)) {
       if (!exists(path)) continue;
-      found.push(client.name);
+      if (!found.includes(client.name)) found.push(client.name);
 
       try {
-        if (readFile(path).toLowerCase().includes("portolan")) wired.push(client.name);
+        if (servesPortolan(readFile(path), resolve(cwd))) {
+          wired.push(client.name);
+          break;
+        }
       } catch {
         // An unreadable client config is still a found client.
       }
-      break;
     }
   }
 
@@ -258,6 +266,36 @@ function checkClients(
     detail: "no MCP client config found",
     fix: "install Claude Code, Cursor, VS Code, Gemini CLI, or Codex, then add portolan",
   };
+}
+
+/**
+ * True when a client config has an MCP server that runs Portolan for this
+ * project. The word "portolan" anywhere in the file is not enough: Claude
+ * Code's ~/.claude.json lists every project path, so any folder named
+ * portolan, or a server configured for another project, would pass.
+ */
+export function servesPortolan(text: string, cwd: string): boolean {
+  let config: unknown;
+  try {
+    config = JSON.parse(text);
+  } catch {
+    // TOML (Codex): a [mcp_servers.<name>] table whose lines mention portolan.
+    return text
+      .split(/^(?=\[)/m)
+      .some((table) => /^\[mcp_servers\./.test(table) && /portolan/i.test(table));
+  }
+  if (typeof config !== "object" || config === null) return false;
+
+  const record = config as Record<string, unknown>;
+  const projects = record.projects as Record<string, { mcpServers?: unknown }> | undefined;
+  const scopes = [record.mcpServers, record.servers, projects?.[cwd]?.mcpServers];
+
+  return scopes.some(
+    (servers) =>
+      typeof servers === "object" &&
+      servers !== null &&
+      Object.values(servers).some((server) => /portolan/i.test(JSON.stringify(server ?? {}))),
+  );
 }
 
 function chromeVersion(path: string): string | undefined {

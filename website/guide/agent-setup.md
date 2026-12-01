@@ -39,7 +39,7 @@ Setup
    - For pages behind auth, run portolan auth login --url <sign-in page> --out ./.portolan/state/auth.json --wait-for <signed-in path, e.g. /dashboard>, add --storage-state ./.portolan/state/auth.json to every map command, and use the signed-in URL (e.g. /dashboard) as --url.
    - Inventory the app from BOTH the repository and the live app. Read routes, API handlers, forms, buttons, menus, and existing tests. If you have no repository access, browse the app itself and treat every page, link, form, and button you find as a capability.
    - You may use your own browser tool for reconnaissance. That does not record a Portolan trace. When a capability must become an op, record one run through Portolan's MCP browser tools: open_url(url, intent) or open_site(site) -> fallback_begin -> view/act/read -> fallback_done. Then rebuild with --traces-dir. A run in your own browser tool cannot become an op.
-   - Add capabilities the crawl cannot see: portolan map capability add --maps ./.portolan/maps --site <site> --page <page> --kind button --name "<label>" --source code. Omit --source for capabilities you found by browsing.
+   - Add capabilities the crawl cannot see: portolan map capability add --maps ./.portolan/maps --site <site> --page <state id or path> --kind button --name "<label>" --source code. Omit --source for capabilities you found by browsing.
    - Read the gaps: portolan map coverage --maps ./.portolan/maps --site <site> --json
    - For every missing or stale capability, either record one Portolan run as above and rebuild, or exclude it with a reason:
      portolan map capability set --maps ./.portolan/maps --site <site> --id <id> --status excluded --reason "<why>"

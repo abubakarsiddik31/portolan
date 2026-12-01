@@ -122,7 +122,7 @@ describe("map capability", () => {
         "--maps",
         dir,
         "--page",
-        "/resumes",
+        "resumes",
         "--kind",
         "button",
         "--name",
@@ -174,6 +174,49 @@ describe("map capability", () => {
     );
     expect(code).toBe(1);
     expect(result.lines.join("\n")).toContain("--explore was removed");
+  });
+
+  it("stores a --page path as the state it belongs to, and refuses an unknown one", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "demo"), { recursive: true });
+    writeFileSync(
+      join(dir, "demo", "draft.json"),
+      JSON.stringify({
+        states: [
+          { id: "titles", url: "/titles" },
+          { id: "title", url: "/titles/:id" },
+        ],
+      }),
+    );
+    const add = (page: string) => {
+      const result = capture();
+      return main(
+        [
+          "map",
+          "capability",
+          "add",
+          "--site",
+          "demo",
+          "--maps",
+          dir,
+          "--page",
+          page,
+          "--name",
+          "Draft",
+        ],
+        { out: result.out, err: result.err },
+      ).then((code) => ({ code, text: result.lines.join("\n") }));
+    };
+
+    expect((await add("/titles")).code).toBe(0);
+    const ledger = JSON.parse(readFileSync(join(dir, "demo", "capabilities.json"), "utf8")) as {
+      capabilities: Array<{ page: string }>;
+    };
+    expect(ledger.capabilities[0]?.page).toBe("titles");
+
+    const unknown = await add("/nowhere");
+    expect(unknown.code).toBe(1);
+    expect(unknown.text).toContain("titles, title");
   });
 
   it("refuses a hand-added link and points at the crawl", async () => {

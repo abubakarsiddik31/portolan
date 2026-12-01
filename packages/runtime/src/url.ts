@@ -61,7 +61,26 @@ export async function runUrlOp(input: UrlRunInput): Promise<UrlRunResult> {
   }
 
   const url = route.startsWith("http") ? route : new URL(route, base).toString();
-  const view = await substrate.goto(url, { settle: false });
+  // A target state with marks says what the page must show. Capture it only
+  // once the page has settled, then require it: a spinner, a redirect to
+  // sign-in, or an error page must not pass as the state. Maps whose states
+  // have no marks keep the fast, unchecked navigation.
+  const targets = map.states.filter((state) => op.to.includes(state.id));
+  const checked = targets.length > 0 && targets.every((state) => state.marks.length > 0);
+  const view = await substrate.goto(url, { settle: checked });
+
+  if (checked) {
+    const landed = recognizeState(map, view.snapshot);
+    if (landed === undefined || !op.to.includes(landed.state.id)) {
+      return {
+        ok: false,
+        code: "op_broken",
+        message: `op "${op.name}" should land on ${op.to.join(" or ")}, but ${
+          new URL(view.snapshot.url).pathname
+        } is ${landed?.state.id ?? "no known state"}`,
+      };
+    }
+  }
 
   for (const check of op.post) {
     const failure = checkPost(check, map, view);

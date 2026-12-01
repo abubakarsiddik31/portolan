@@ -36,7 +36,7 @@ loudly, not silently disable an op.
 |---|---|---|---|
 | `id` | `^[a-z][a-z0-9_]*$` | yes | State id, unique in the map. |
 | `url` | string | no | URLPattern-style path, e.g. `/p/:id`. |
-| `marks` | `Locator[]` | yes | Every locator must be present to be in this state. Empty means the URL alone identifies it. |
+| `marks` | `Locator[]` | yes | Every locator must be present to be in this state. Empty means the URL alone identifies it. Discovery sets the page's main heading (or a named landmark), keeping only what every visit to the state shows. A `url` op whose target state has marks waits for the page to settle and fails unless it lands in that state. |
 | `not` | `Locator[]` | no | Every locator must be absent. |
 
 ## `Op`

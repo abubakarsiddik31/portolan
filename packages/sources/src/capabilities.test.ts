@@ -2,7 +2,14 @@ import type { OpDef } from "@abubakarsiddiik/protocol";
 import { ruleMatchesLabel } from "@abubakarsiddiik/substrate";
 import { describe, expect, it } from "vitest";
 
-import { agedOf, buildCapabilities, coverageOf, DEFAULT_RULES, gapsOf } from "./capabilities.js";
+import {
+  agedOf,
+  buildCapabilities,
+  coverageOf,
+  DEFAULT_RULES,
+  formatCoverage,
+  gapsOf,
+} from "./capabilities.js";
 import type { DomDiscovery } from "./dom.js";
 import type { OpProposal, SurfaceAction } from "./types.js";
 
@@ -166,6 +173,47 @@ describe("buildCapabilities", () => {
       source: "manual",
       reason: "requires a paid plan",
     });
+  });
+
+  it("maps a hand-added missing capability once a verified op covers it", () => {
+    const ledger = {
+      schema: 1 as const,
+      site: "app",
+      generated_at: "2026-11-17T00:00:00.000Z",
+      capabilities: [
+        {
+          id: "titles.button.draft",
+          page: "titles",
+          trigger: { kind: "button" as const, name: "Draft" },
+          status: "missing" as const,
+          source: "manual" as const,
+        },
+        {
+          id: "titles.button.delete",
+          page: "titles",
+          trigger: { kind: "button" as const, name: "Delete" },
+          status: "excluded" as const,
+          source: "manual" as const,
+          reason: "destructive",
+        },
+      ],
+    };
+    const covered = [
+      proposal("draft", "titles", "titles", { kind: "button", name: "Draft", page: "titles" }),
+      proposal("delete", "titles", "titles", { kind: "button", name: "Delete", page: "titles" }),
+    ];
+
+    const next = buildCapabilities({ site: "app", proposals: covered, previous: ledger });
+
+    expect(next.capabilities.find((item) => item.id === "titles.button.draft")).toMatchObject({
+      status: "mapped",
+      op: "draft",
+      source: "manual",
+    });
+    // A decision to exclude is not undone by an op that happens to cover it.
+    expect(next.capabilities.find((item) => item.id === "titles.button.delete")?.status).toBe(
+      "excluded",
+    );
   });
 
   it("keeps code capabilities and marks vanished live ones removed", () => {
@@ -525,5 +573,30 @@ describe("default rules for icon-only controls", () => {
     expect(category("[icon: settings]")).toBeUndefined();
     // The icon words count only in an icon label, not in a page's own text.
     expect(category("Recycle bin")).toBeUndefined();
+  });
+});
+
+describe("formatCoverage", () => {
+  const counts = {
+    total: 0,
+    mapped: 0,
+    missing: 0,
+    excluded: 0,
+    stale: 0,
+    unavailable: 0,
+    removed: 0,
+  };
+
+  it("does not call a near-empty crawl 100%", () => {
+    expect(formatCoverage({ ...counts, ratio: 1 })).toContain("nothing discovered");
+    expect(formatCoverage({ ...counts, total: 1, mapped: 1, ratio: 1 })).toContain(
+      "only 1 control discovered",
+    );
+  });
+
+  it("gives a percentage once there is something to measure", () => {
+    expect(formatCoverage({ ...counts, total: 4, mapped: 3, missing: 1, ratio: 0.75 })).toContain(
+      "75% of actionable",
+    );
   });
 });

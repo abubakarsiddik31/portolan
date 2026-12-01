@@ -92,6 +92,37 @@ describe("runUrlOp", () => {
     expect(goto).toHaveBeenCalledWith("http://x/item/a%20b", { settle: false });
   });
 
+  it("settles and requires the target state when that state has marks", async () => {
+    const map: SiteMap = {
+      ...MAP,
+      states: [
+        { id: "titles", url: "/titles", marks: [{ role: "heading", name: "Titles" }] },
+        { id: "sign_in", url: "/sign-in", marks: [{ role: "heading", name: "Sign in" }] },
+      ],
+    };
+    const titles = op({
+      name: "open_titles",
+      to: ["titles"],
+      impls: [{ tier: "url", route: "/titles", extract: { kind: "none" } }],
+      returns: { type: "object" },
+    });
+
+    const ok = substrate(view("http://x/titles", [node({ role: "heading", name: "Titles" })]));
+    expect(await runUrlOp({ map, op: titles, params: {}, substrate: ok.substrate })).toMatchObject({
+      ok: true,
+      state: "titles",
+    });
+    expect(ok.goto).toHaveBeenCalledWith("http://x/titles", { settle: true });
+
+    // Redirected to sign-in: the navigation worked, the op did not.
+    const signedOut = substrate(
+      view("http://x/sign-in", [node({ role: "heading", name: "Sign in" })]),
+    );
+    const failed = await runUrlOp({ map, op: titles, params: {}, substrate: signedOut.substrate });
+    expect(failed).toMatchObject({ ok: false, code: "op_broken" });
+    expect(failed.ok ? "" : failed.message).toContain("should land on titles");
+  });
+
   it("refuses a write op", async () => {
     const { substrate: fake } = substrate(view("http://x/", []));
 

@@ -64,6 +64,12 @@ export async function runAuthLogin(
   input: AuthLoginInput,
   deps: AuthLoginDeps = {},
 ): Promise<AuthLoginResult> {
+  // Refuse before a browser opens: nothing would say when the sign-in is done.
+  if (input.recipe === undefined && input.confirm === undefined && input.waitFor === undefined) {
+    throw new Error(
+      "auth login needs --wait-for <path|css> to know when the sign-in is done (or a terminal, or --fill/--script)",
+    );
+  }
   const executablePath = input.chrome ?? findChrome();
   if (executablePath === undefined && deps.launch === undefined) {
     throw new Error("auth login needs Chrome; install it or set CHROME_PATH");
@@ -100,15 +106,17 @@ export async function runAuthLogin(
       log("sign in in the browser window");
       await input.confirm();
     } else {
-      if (waitFor === undefined) {
-        throw new Error(
-          "auth login needs --wait-for <path|css> to know when the sign-in is done (or a terminal, or --fill/--script)",
-        );
-      }
+      if (waitFor === undefined) throw new Error("auth login needs --wait-for");
       log(`sign in in the browser window; waiting for ${waitFor}`);
       const signedIn = async (): Promise<boolean> => {
         const current = new URL(engine.url(), start);
-        if (waitFor.startsWith("/")) return current.pathname === waitFor;
+        // The app's own path, so a matching path on an identity provider does
+        // not count, and /dashboard/ is /dashboard.
+        if (waitFor.startsWith("/")) {
+          return (
+            current.origin === start.origin && trimSlash(current.pathname) === trimSlash(waitFor)
+          );
+        }
         return engine.withPage(async (page) => (await page.$(waitFor)) !== null).catch(() => false);
       };
 
@@ -243,4 +251,8 @@ export function expiryOf(path: string, now: number): string {
   } catch {
     return "";
   }
+}
+
+function trimSlash(path: string): string {
+  return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }

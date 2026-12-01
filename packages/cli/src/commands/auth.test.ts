@@ -119,13 +119,34 @@ describe("runAuthLogin, a start URL that redirects to sign-in", () => {
       runAuthLogin(
         { url: "https://app.test/", out: join(tempDir(), "auth.json") },
         {
-          launch: (async () => fakeEngine(page.current, { closed: false })) as never,
+          launch: (async () => {
+            throw new Error("a browser must not open");
+          }) as never,
           sleep: page.sleep,
           log: () => undefined,
         },
       ),
     ).rejects.toThrow(/--wait-for/);
     expect(page.polls()).toBe(0);
+  });
+
+  it("matches --wait-for on the app's own host, with or without a trailing slash", async () => {
+    const page = walk([
+      "https://idp.test/titles",
+      "https://app.test/sign-in",
+      "https://app.test/titles/",
+    ]);
+
+    await runAuthLogin(
+      { url: "https://app.test/", out: join(tempDir(), "auth.json"), waitFor: "/titles" },
+      {
+        launch: (async () => fakeEngine(page.current, { closed: false })) as never,
+        sleep: page.sleep,
+        log: () => undefined,
+      },
+    );
+
+    expect(page.polls()).toBe(2);
   });
 
   it("waits for the --wait-for path", async () => {

@@ -314,6 +314,13 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       }
 
       case "map": {
+        // A removed flag fails loudly on every map subcommand, sync included,
+        // rather than being ignored.
+        if (args.flags.explore !== undefined) {
+          throw new Error(
+            "--explore was removed; use map record --gaps to click missing controls, and --routes or --url for pages only a button reaches",
+          );
+        }
         const config = loadConfig(stringFlag(args, "config"));
         const explicit = args.positional[0];
         const update = explicit === "update";
@@ -676,11 +683,6 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           return failed ? 1 : 0;
         }
 
-        if (args.flags.explore !== undefined) {
-          throw new Error(
-            "--explore was removed; use map record --gaps to click missing controls, and --routes or --url for pages only a button reaches",
-          );
-        }
         const result = await (deps.map ?? runMapBuild)(buildInput);
 
         out(

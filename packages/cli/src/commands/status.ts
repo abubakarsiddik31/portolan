@@ -138,7 +138,7 @@ function nextSteps(status: MapStatus, input: StatusInput): string[] {
     steps.push(
       status.auth.refreshable
         ? `portolan auth refresh --out ${status.auth.path}`
-        : `portolan auth login --url <sign-in page> --out ${status.auth.path}`,
+        : `portolan auth login --url <sign-in page> --out ${status.auth.path} --wait-for <signed-in path>`,
     );
   }
   if (status.version === undefined && status.uncompiled_traces.length === 0) {

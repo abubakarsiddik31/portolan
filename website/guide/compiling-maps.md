@@ -393,8 +393,9 @@ initial document is not reported as a broken locator.
 
 ## Compile from traces
 
-Collect fallback traces from real runs, then compile them into a new map
-version with `map build`:
+Collect fallback traces from real runs, then compile them into the site's map
+with `map build`. It builds on the site's published map (there is no `--map` file
+to pick), and verification, not a live capture at compile time, proves each op:
 
 ```bash
 portolan map build --site store \

@@ -933,6 +933,20 @@ describe("settle waits on the page's own requests", () => {
     expect(guarded.unsettled?.pending).toEqual(["https://tracker.example/t.js"]);
   }, 15_000);
 
+  it("waits on the same host on another port, and on a sibling subdomain", async () => {
+    const dev = { names: ["Loading"], pending: ["http://localhost:8000/api/titles"] };
+    const local = await new Substrate(scripted([dev], "http://localhost:5173/titles"), {
+      settleBudgetMs: 1_000,
+    }).settle();
+    expect(local.unsettled?.pending).toEqual(["http://localhost:8000/api/titles"]);
+
+    const api = { names: ["Loading"], pending: ["https://api.example.com/titles"] };
+    const sibling = await new Substrate(scripted([api], "https://app.example.com/titles"), {
+      settleBudgetMs: 1_000,
+    }).settle();
+    expect(sibling.unsettled?.pending).toEqual(["https://api.example.com/titles"]);
+  }, 15_000);
+
   it("marks a capture unsettled when the budget runs out with requests pending", async () => {
     const stuck = { names: ["Loading"], pending: ["https://app.test/api/v1/titles"] };
     const view = await new Substrate(scripted([stuck]), { settleBudgetMs: 1_000 }).settle();

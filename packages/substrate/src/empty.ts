@@ -1,13 +1,7 @@
 import { rankAffordances } from "./affordances.js";
 import type { Snapshot } from "./engine.js";
-import type { BlockedRequest } from "./policy.js";
 
-export type EmptyReasonCode =
-  | "egress_blocked"
-  | "sign_in"
-  | "loading"
-  | "inaccessible"
-  | "no_controls";
+export type EmptyReasonCode = "sign_in" | "loading" | "inaccessible" | "no_controls";
 
 export type EmptyReason = {
   code: EmptyReasonCode;
@@ -24,8 +18,6 @@ export type EmptyReasonInput = {
 export type EmptyReasonOptions = {
   /** The site's sign-in path, when a login recipe names it. */
   loginPath?: string;
-  /** Requests the egress guard refused while loading this page. */
-  blocked?: BlockedRequest[];
 };
 
 /** Paths sign-in pages commonly live on. */
@@ -48,14 +40,6 @@ export function emptyReason(
   if (controls > 0 && !onSignIn(snapshot, options.loginPath)) return undefined;
 
   const where = pathOf(snapshot.url);
-  const blocked = options.blocked ?? [];
-  if (blocked.length > 0) {
-    const hosts = [...new Set(blocked.map((request) => hostOf(request.url)))].join(", ");
-    return {
-      code: "egress_blocked",
-      message: `egress blocked: ${hosts} is not in the site policy (portolan policy allow ${hosts.split(", ")[0]})`,
-    };
-  }
 
   if (onSignIn(snapshot, options.loginPath)) {
     return {
@@ -89,25 +73,20 @@ export function emptyReason(
 
 function onSignIn(snapshot: EmptyReasonInput["snapshot"], loginPath: string | undefined): boolean {
   const path = pathOf(snapshot.url);
-  if (loginPath !== undefined) return path === loginPath || path.startsWith(`${loginPath}?`);
+  const bare = path.split("?")[0] ?? "";
   const hasPassword = snapshot.nodes.some(
     (node) => node.visible && node.attributes?.type === "password",
   );
-  return hasPassword && SIGN_IN_PATH.test(path.split("?")[0] ?? "");
+  // A sign-in form at the root shares its path with the signed-in home page,
+  // so there the password field is what tells them apart.
+  if (loginPath !== undefined) return bare === loginPath && (loginPath !== "/" || hasPassword);
+  return hasPassword && SIGN_IN_PATH.test(bare);
 }
 
 function pathOf(url: string): string {
   try {
     const parsed = new URL(url);
     return `${parsed.pathname}${parsed.search}`;
-  } catch {
-    return url;
-  }
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
   } catch {
     return url;
   }

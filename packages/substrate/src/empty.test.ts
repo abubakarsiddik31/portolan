@@ -57,11 +57,10 @@ describe("emptyReason", () => {
     expect(emptyReason(page("https://app.test/titles", []))?.code).toBe("no_controls");
   });
 
-  it("puts a blocked host first, with the command that allows it", () => {
-    const reason = emptyReason(page("https://app.test/titles", []), {
-      blocked: [{ url: "https://api.app.test/v1", method: "GET", reason: "not_allowed", at: "" }],
-    });
-    expect(reason?.code).toBe("egress_blocked");
-    expect(reason?.message).toContain("portolan policy allow api.app.test");
+  it("does not call a signed-in home page a sign-in page when the form lives at /", () => {
+    const home = page("https://app.test/", [node("button", "New Title")]);
+    expect(emptyReason(home, { loginPath: "/" })).toBe(undefined);
+    const form = page("https://app.test/", [node("textbox", "Password", { type: "password" })]);
+    expect(emptyReason(form, { loginPath: "/" })?.code).toBe("sign_in");
   });
 });

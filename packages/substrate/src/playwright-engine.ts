@@ -138,18 +138,31 @@ type Inflight = {
   url: string;
   type: string;
   startedAt: number;
-  headersAt?: number;
-  streaming?: boolean;
+  /** When its headers or its latest body chunk arrived. */
+  dataAt?: number;
 };
 
 /** Requests whose response is data or code the page renders from. */
 const SETTLE_TYPES = new Set(["Fetch", "XHR", "Script"]);
 /** A response with this content type is a stream: its body never finishes. */
-const STREAMING_MIME = /event-stream|ndjson|x-ndjson|multipart\/x-mixed-replace|jsonl/i;
-/** After its headers, a response body gets this long before it stops counting. */
-const BODY_GRACE_MS = 1_000;
-/** A request open this long is a long poll or a hung call, not page data. */
-const STALL_MS = 3_000;
+const STREAMING_MIME = /event-stream|ndjson|jsonl|multipart\/x-mixed-replace/i;
+/** A request started this soon after a navigation or an action is caused by it. */
+const KICK_GRACE_MS = 1_500;
+/**
+ * A request started this soon after a caused request ended is caused too: a
+ * list call made once the token refresh returns. A poll that waits longer
+ * between calls is background traffic.
+ */
+const CHAIN_GRACE_MS = 500;
+/**
+ * With no headers after this long, a request is a long poll or a hung call.
+ * Long enough for a cold dev backend's first answer, short of the 8s budget.
+ */
+const STALL_MS = 5_000;
+/** A body with no new data for this long is not one the page is waiting on. */
+const BODY_IDLE_MS = 1_000;
+/** A body still arriving after this long is a stream, not page data. */
+const BODY_MAX_MS = 10_000;
 
 type LoadingFinishedEvent = {
   requestId: string;
@@ -270,9 +283,12 @@ export class PlaywrightEngine implements Engine {
   private networkOrder: string[] = [];
   private readonly networkSeqOf = new Map<string, number>();
   private networkSeq = 0;
+  /** Requests a navigation or an action caused, until they end. See `pending`. */
   private readonly inflight = new Map<string, Inflight>();
-  /** Origin and path of requests that stalled once: long polls, not page data. */
-  private readonly stalledPaths = new Set<string>();
+  /** When the latest navigation or action started. */
+  private kickAt = 0;
+  /** When the latest caused request ended. */
+  private causedEndAt = 0;
   private apiMark = 0;
   private readonly requestCaptures = new Map<string, Promise<void>>();
   private readonly authLocations = new Map<string, AuthLocation | null>();
@@ -340,7 +356,10 @@ export class PlaywrightEngine implements Engine {
     }
 
     page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame()) engine.doc += 1;
+      if (frame !== page.mainFrame()) return;
+      engine.doc += 1;
+      // A client-side redirect or a form's own navigation starts a new load.
+      engine.kickAt = Date.now();
     });
 
     page.on("download", (download) => {
@@ -365,11 +384,15 @@ export class PlaywrightEngine implements Engine {
       engine.recordResponse(event as unknown as ResponseEvent);
     });
     cdp.on("Network.loadingFinished", (event) => {
-      engine.inflight.delete((event as unknown as LoadingFinishedEvent).requestId);
+      engine.endInflight((event as unknown as LoadingFinishedEvent).requestId);
       engine.captureBody(event as unknown as LoadingFinishedEvent);
     });
     cdp.on("Network.loadingFailed", (event) => {
-      engine.inflight.delete((event as unknown as LoadingFailedEvent).requestId);
+      engine.endInflight((event as unknown as LoadingFailedEvent).requestId);
+    });
+    cdp.on("Network.dataReceived", (event) => {
+      const inflight = engine.inflight.get((event as unknown as LoadingFailedEvent).requestId);
+      if (inflight !== undefined) inflight.dataAt = Date.now();
     });
 
     return engine;
@@ -394,6 +417,7 @@ export class PlaywrightEngine implements Engine {
   }
 
   async navigate(url: string): Promise<NavigateResult> {
+    this.kickAt = Date.now();
     try {
       const response = await this.page.goto(url, {
         waitUntil: "domcontentloaded",
@@ -467,25 +491,24 @@ export class PlaywrightEngine implements Engine {
     const pending: PendingRequest[] = [];
 
     for (const [requestId, request] of this.inflight) {
-      const path = pathKey(request.url);
-      if (path === undefined || this.stalledPaths.has(path) || request.streaming === true) {
-        continue;
-      }
-      if (request.headersAt !== undefined && now - request.headersAt > BODY_GRACE_MS) continue;
-      if (now - request.startedAt > STALL_MS) {
-        // A long poll comes back at once with a fresh request to the same path,
-        // so the path, not the request, is what stops counting.
-        this.stalledPaths.add(path);
+      const age = now - request.startedAt;
+      const done =
+        request.dataAt === undefined
+          ? age > STALL_MS
+          : now - request.dataAt > BODY_IDLE_MS || age > BODY_MAX_MS;
+      if (done) {
+        // Not an end the page reacts to, so it does not extend the chain.
         this.inflight.delete(requestId);
         continue;
       }
-      pending.push({ url: request.url, type: request.type, ageMs: now - request.startedAt });
+      pending.push({ url: request.url, type: request.type, ageMs: age });
     }
 
     return pending;
   }
 
   async dispatch(action: Action): Promise<DispatchResult> {
+    this.kickAt = Date.now();
     const beforeUrl = this.page.url();
     const beforeDoc = this.doc;
     const networkMark = this.networkSeq;
@@ -704,15 +727,32 @@ export class PlaywrightEngine implements Engine {
     return effects;
   }
 
+  /**
+   * Track a request settle should wait on: one the latest navigation or action
+   * caused, directly or through a chain (the refresh call, then the list call
+   * it unlocks). A poll or a tracker that starts while the page is idle is
+   * background traffic and is never tracked.
+   */
   private trackInflight(event: RequestEvent): void {
     if (event.type === undefined || !SETTLE_TYPES.has(event.type)) return;
+    const now = Date.now();
     // A redirect reuses the request id; the wait started with the first hop.
     const previous = this.inflight.get(event.requestId);
+    const caused =
+      previous !== undefined ||
+      now - this.kickAt <= KICK_GRACE_MS ||
+      now - this.causedEndAt <= CHAIN_GRACE_MS ||
+      this.inflight.size > 0;
+    if (!caused) return;
     this.inflight.set(event.requestId, {
       url: event.request.url,
       type: event.type,
-      startedAt: previous?.startedAt ?? Date.now(),
+      startedAt: previous?.startedAt ?? now,
     });
+  }
+
+  private endInflight(requestId: string): void {
+    if (this.inflight.delete(requestId)) this.causedEndAt = Date.now();
   }
 
   private recordRequest(event: RequestEvent): void {
@@ -751,8 +791,9 @@ export class PlaywrightEngine implements Engine {
   private recordResponse(event: ResponseEvent): void {
     const inflight = this.inflight.get(event.requestId);
     if (inflight !== undefined) {
-      inflight.headersAt = Date.now();
-      if (STREAMING_MIME.test(event.response.mimeType ?? "")) inflight.streaming = true;
+      // A stream never finishes, so it is not data the page waits on.
+      if (STREAMING_MIME.test(event.response.mimeType ?? "")) this.inflight.delete(event.requestId);
+      else inflight.dataAt = Date.now();
     }
 
     const effect = this.network.get(event.requestId);
@@ -1516,16 +1557,6 @@ function indexSnapshot(snapshot: DomSnapshotResult): SnapshotIndex {
   }).length;
 
   return { layout, attributes, dom, canvas, svg, clickable };
-}
-
-/** Origin and path, without the query: the identity of an endpoint. */
-function pathKey(url: string): string | undefined {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.origin}${parsed.pathname}`;
-  } catch {
-    return undefined;
-  }
 }
 
 /** An <svg> at least this big is a chart or drawing, not an icon. */

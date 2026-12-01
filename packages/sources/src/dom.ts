@@ -173,7 +173,15 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
       view,
       options.loginPath !== undefined ? { loginPath: options.loginPath } : {},
     );
-    if (why !== undefined) empty.push({ url: snapshot.url, code: why.code, reason: why.message });
+    // A crawl that follows a public "Log in" link lands on a sign-in page on
+    // purpose; only a redirect there, or the recipe's own path, means signed out.
+    const redirected = pageKey(snapshot.url) !== pageKey(next.url);
+    if (
+      why !== undefined &&
+      (why.code !== "sign_in" || redirected || options.loginPath !== undefined)
+    ) {
+      empty.push({ url: snapshot.url, code: why.code, reason: why.message });
+    }
     const index = indexNodes(snapshot.nodes);
     const from = stateFor(snapshot.url, states);
     pages.add(from.id);

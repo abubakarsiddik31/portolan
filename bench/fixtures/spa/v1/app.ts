@@ -23,6 +23,8 @@ export type SpaOptions = {
   bodyDelayMs?: number;
   /** Same-host poll every second. Default true. */
   poll?: boolean;
+  /** How long each poll takes to answer. Default 100 ms. */
+  pollDelayMs?: number;
   /** A long poll held for 20 s and re-issued. Default true. */
   longPoll?: boolean;
   /** An event stream. Default true. */
@@ -149,7 +151,7 @@ export async function buildSpaApp(
   });
 
   app.get("/api/v1/notifications", async () => {
-    await sleep(100);
+    await sleep(options.pollDelayMs ?? 100);
     return { unread: 0 };
   });
 

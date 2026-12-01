@@ -201,6 +201,8 @@ export class Substrate {
       view = await this.view();
     }
 
+    // What is pending now, for the view taken now, not the previous poll's.
+    pending = this.pendingFor(view.snapshot.url);
     return { ...view, unsettled: { pending: pending.map((request) => request.url) } };
   }
 
@@ -210,27 +212,19 @@ export class Substrate {
   }
 
   /**
-   * The requests settle waits on: the page's own host and hosts the policy
-   * allows. A third-party script or tracker that never finishes is not the
-   * page's data, so it does not hold the capture.
+   * The requests settle waits on: the page's own site (the same host on any
+   * port, or a sibling such as api.example.com for app.example.com) and hosts
+   * the policy allows. A third-party script or tracker that never finishes is
+   * not the page's data, so it does not hold the capture.
    */
   private pendingFor(pageUrl: string): PendingRequest[] {
     const all = this.engine.pending?.() ?? [];
     if (all.length === 0) return all;
-
-    let host: string | undefined;
-    try {
-      host = new URL(pageUrl).host;
-    } catch {
-      host = undefined;
-    }
+    const page = siteOf(pageUrl);
 
     return all.filter((request) => {
-      try {
-        if (new URL(request.url).host === host) return true;
-      } catch {
-        return false;
-      }
+      const site = siteOf(request.url);
+      if (page !== undefined && site === page) return true;
       return this.guard?.allows(request.url) === true;
     });
   }
@@ -669,4 +663,22 @@ function fingerprintOf(snapshot: Snapshot): string {
     hash.update(node.name);
   }
   return `${snapshot.nodes.length}:${hash.digest("hex")}`;
+}
+
+/**
+ * A host's site: its last two labels (`app.example.com` -> `example.com`), or
+ * the whole hostname for an IP or a single-label host such as localhost. Wider
+ * than a public-suffix site for hosts like `x.co.uk`, which only makes settle
+ * wait on a little more.
+ */
+function siteOf(url: string): string | undefined {
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname;
+  } catch {
+    return undefined;
+  }
+  if (/^[\d.]+$/.test(hostname) || hostname.includes(":")) return hostname;
+  const labels = hostname.split(".");
+  return labels.length <= 2 ? hostname : labels.slice(-2).join(".");
 }

@@ -126,6 +126,38 @@ describe.skipIf(!ENABLED)("settle on a signed-in SPA (#196)", () => {
     expect(links).toEqual(["Title 1", "Title 4"]);
   }, 30_000);
 
+  it("waits for the list on every visit, not only the first", async () => {
+    const { substrate } = await open();
+    await signIn(substrate, base);
+    for (let visit = 0; visit < 3; visit += 1) {
+      const view = await substrate.goto(`${base}/titles`);
+      expect(names(view), `visit ${visit + 1}`).toContain("Actions for Title 6");
+    }
+  }, 60_000);
+
+  it("is not held by a poll that answers slowly", async () => {
+    // A 1s poll that takes 400ms never leaves a 750ms gap; it must not count.
+    const polling = await buildSpaApp({ pollDelayMs: 400, longPoll: false, sse: false });
+    await polling.listen({ port: 0, host: "127.0.0.1" });
+    try {
+      const address = polling.server.address() as AddressInfo;
+      const pollingBase = `http://127.0.0.1:${address.port}`;
+      const { substrate } = await open();
+      await signIn(substrate, pollingBase);
+
+      const view = await substrate.goto(`${pollingBase}/titles`);
+      expect(view.unsettled).toBeUndefined();
+      expect(names(view)).toContain("Actions for Title 6");
+
+      const started = Date.now();
+      const result = await substrate.act({ ref: refFor(view, "button", "Draft"), do: "click" });
+      expect(result.ok).toBe(true);
+      expect(Date.now() - started).toBeLessThan(4_000);
+    } finally {
+      await polling.close();
+    }
+  }, 60_000);
+
   it("is not held by a request the browser refused", async () => {
     // Read-only aborts the refresh POST, so the page never gets past its
     // spinner. The aborted request must leave the pending set, or every

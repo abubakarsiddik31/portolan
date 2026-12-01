@@ -26,11 +26,15 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function fakeEngine(current: () => string, storage: { path?: string; closed: boolean }) {
+function fakeEngine(
+  current: () => string,
+  storage: { path?: string; closed: boolean },
+  state: () => unknown = () => ({ cookies: [{ name: "sid" }], origins: [] }),
+) {
   return {
     navigate: async () => ({ url: current(), title: "", status: 200 }),
     url: () => current(),
-    storageState: async () => ({ cookies: [{ name: "sid" }], origins: [] }),
+    storageState: async () => state(),
     close: async () => {
       storage.closed = true;
     },
@@ -85,6 +89,117 @@ describe("runAuthLogin", () => {
         },
       ),
     ).rejects.toThrow(/timed out/);
+  });
+});
+
+describe("runAuthLogin, a start URL that redirects to sign-in", () => {
+  /** Walks the page through `urls`, one step per poll, and counts the polls. */
+  function walk(urls: string[]) {
+    let step = 0;
+    return {
+      current: () => urls[Math.min(step, urls.length - 1)] as string,
+      sleep: async () => {
+        step += 1;
+      },
+      polls: () => step,
+    };
+  }
+
+  it("waits on the sign-in page it landed on instead of saving at once", async () => {
+    const page = walk([
+      "https://app.test/sign-in",
+      "https://app.test/sign-in",
+      "https://app.test/dashboard",
+    ]);
+
+    await runAuthLogin(
+      { url: "https://app.test/", out: join(tempDir(), "auth.json") },
+      {
+        launch: (async () => fakeEngine(page.current, { closed: false })) as never,
+        sleep: page.sleep,
+        log: () => undefined,
+      },
+    );
+
+    expect(page.polls()).toBe(2);
+  });
+
+  it("counts a return to the start path as signed in", async () => {
+    const page = walk(["https://app.test/sign-in", "https://app.test/"]);
+
+    await runAuthLogin(
+      { url: "https://app.test/", out: join(tempDir(), "auth.json") },
+      {
+        launch: (async () => fakeEngine(page.current, { closed: false })) as never,
+        sleep: page.sleep,
+        log: () => undefined,
+      },
+    );
+
+    expect(page.polls()).toBe(1);
+  });
+
+  it("does not count a hop to an identity provider as signed in", async () => {
+    const page = walk([
+      "https://app.test/sign-in",
+      "https://idp.test/authorize",
+      "https://app.test/home",
+    ]);
+
+    await runAuthLogin(
+      { url: "https://app.test/", out: join(tempDir(), "auth.json") },
+      {
+        launch: (async () => fakeEngine(page.current, { closed: false })) as never,
+        sleep: page.sleep,
+        log: () => undefined,
+      },
+    );
+
+    expect(page.polls()).toBe(2);
+  });
+
+  it("waits for the --wait-for path", async () => {
+    const page = walk([
+      "https://app.test/sign-in",
+      "https://app.test/mfa",
+      "https://app.test/titles",
+    ]);
+
+    await runAuthLogin(
+      { url: "https://app.test/", out: join(tempDir(), "auth.json"), waitFor: "/titles" },
+      {
+        launch: (async () => fakeEngine(page.current, { closed: false })) as never,
+        sleep: page.sleep,
+        log: () => undefined,
+      },
+    );
+
+    expect(page.polls()).toBe(2);
+  });
+
+  it("refuses to save a session with no cookies and no localStorage", async () => {
+    const out = join(tempDir(), "auth.json");
+    const storage = { closed: false };
+
+    await expect(
+      runAuthLogin(
+        { url: "https://app.test/", out, confirm: async () => undefined },
+        {
+          launch: (async () =>
+            fakeEngine(
+              () => "https://app.test/sign-in",
+              storage,
+              () => ({
+                cookies: [],
+                origins: [{ origin: "https://app.test", localStorage: [] }],
+              }),
+            )) as never,
+          log: () => undefined,
+        },
+      ),
+    ).rejects.toThrow(/no session to save/);
+    expect(() => statSync(out)).toThrow();
+    expect(storage.closed).toBe(true);
   });
 });
 

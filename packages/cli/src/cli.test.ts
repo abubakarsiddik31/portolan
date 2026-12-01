@@ -732,6 +732,44 @@ describe("main", () => {
     const sink = capture();
     expect(await main(["init", dir, "--site", "store"], sink)).toBe(0);
     expect(existsSync(join(dir, ".portolan", "config.json"))).toBe(true);
+    expect(sink.lines.join("\n")).toContain("portolan policy allow --site store <host>");
+  });
+
+  it("skips the allow-list hint when init seeds the policy from --url", async () => {
+    const dir = tempDir();
+    const sink = capture();
+    expect(await main(["init", dir, "--url", "https://app.test/"], sink)).toBe(0);
+    expect(sink.lines.join("\n")).not.toContain("policy allow");
+  });
+
+  it("asks a person at a terminal to confirm an auth login --url", async () => {
+    const inputs: Array<Record<string, unknown>> = [];
+    const sink = capture();
+    const auth = (async (input: Record<string, unknown>) => {
+      inputs.push(input);
+      return { out: "auth.json" };
+    }) as never;
+
+    await main(["auth", "login", "--url", "https://app.test/"], {
+      ...sink,
+      auth,
+      interactive: true,
+    });
+    await main(["auth", "login", "--url", "https://app.test/", "--wait-for", "/titles"], {
+      ...sink,
+      auth,
+      interactive: true,
+    });
+    await main(["auth", "login", "--url", "https://app.test/"], {
+      ...sink,
+      auth,
+      interactive: false,
+    });
+
+    expect(typeof inputs[0]?.confirm).toBe("function");
+    expect(inputs[1]?.confirm).toBeUndefined();
+    expect(inputs[1]?.waitFor).toBe("/titles");
+    expect(inputs[2]?.confirm).toBeUndefined();
   });
 
   it("runs mcp through the dispatcher without writing to stdout", async () => {

@@ -779,8 +779,9 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
         // Write the draft first: its tasks hold the reason each op failed.
         writeDraft(join(input.mapsDir, input.site), draft);
         const reasons = [...unverified.values()].slice(0, 10).map((reason) => `\n  ${reason}`);
+        const notes = crawlNotes(entry, discovery, reasons.length === 0 ? draft.tasks : []);
         throw new Error(
-          `nothing verified; the draft and tasks were written for review${reasons.join("")}`,
+          `nothing verified; the draft and tasks were written for review${reasons.join("")}${notes.map((note) => `\n  ${note}`).join("")}`,
         );
       }
 
@@ -887,6 +888,36 @@ function noteFor(candidate: CompiledCandidate): { notes: string[] } | Record<str
     notes.push(`Inferred postconditions: ${JSON.stringify(candidate.inferredPost)}`);
   }
   return notes.length > 0 ? { notes } : {};
+}
+
+/**
+ * Why a crawl may have come back empty: the path it actually started on when
+ * that differs from the entry URL (a redirect to sign-in looks like this), and
+ * the first task it recorded.
+ */
+export function crawlNotes(
+  entry: string | undefined,
+  discovery: Pick<DomDiscovery, "visited"> | undefined,
+  tasks: Array<Pick<DraftTask, "message">> = [],
+): string[] {
+  const notes: string[] = [];
+  const first = discovery?.visited[0];
+  if (entry !== undefined && first !== undefined) {
+    try {
+      const asked = new URL(entry);
+      const landed = new URL(first, asked);
+      if (landed.origin !== asked.origin || landed.pathname !== asked.pathname) {
+        notes.push(
+          `the crawl landed on ${landed.origin === asked.origin ? landed.pathname : landed.href}, not ${asked.pathname}; if that is a sign-in page, the session is missing or expired (portolan auth login)`,
+        );
+      }
+    } catch {
+      // An unparsable URL has nothing to compare.
+    }
+  }
+  const task = tasks[0];
+  if (task !== undefined) notes.push(`first task: ${task.message}`);
+  return notes;
 }
 
 function mergeStates(existing: StateDef[], discovered: StateDef[]): StateDef[] {

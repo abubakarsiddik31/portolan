@@ -78,7 +78,10 @@ function loginPage(fields: SemanticNode[]) {
 
 const engine = {
   navigate: async () => ({}),
-  storageState: async () => ({ cookies: [], origins: [] }),
+  storageState: async () => ({
+    cookies: [{ name: "sid", domain: "app.test", path: "/" }],
+    origins: [],
+  }),
   close: async () => {},
   withPage: async () => undefined,
 } as unknown as PlaywrightEngine;

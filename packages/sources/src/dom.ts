@@ -10,6 +10,7 @@ import type {
 import { isIdLike, templateName } from "@abubakarsiddiik/protocol";
 import {
   controlLabel,
+  emptyReason,
   type SemanticNode,
   type Snapshot,
   type Substrate,
@@ -38,6 +39,8 @@ export type DomDiscoverOptions = {
   reserved?: { names?: string[]; linkTargets?: string[] };
   /** Routes the app is known to have, to report the ones the crawl did not reach. */
   routes?: string[];
+  /** The site's sign-in path, so a page that ended there is reported as such. */
+  loginPath?: string;
   /**
    * Click buttons that `safe` accepts to find routes only a button reaches. Each
    * click is followed by a reload of the page, a button inside a form is never
@@ -62,6 +65,8 @@ export type DomDiscovery = {
   truncated?: { limit: "max-pages" | "max-ops"; value: number; queued: number };
   /** Known routes (see `routes`) no visited page matched. */
   unreached?: string[];
+  /** Pages that showed no controls, or ended on sign-in, and why. */
+  empty?: Array<{ url: string; code: string; reason: string }>;
 };
 
 const INPUT_ROLES = new Set([
@@ -118,6 +123,7 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
   const proposals: OpProposal[] = [];
   const tasks: DraftTask[] = [];
   const visited: string[] = [];
+  const empty: NonNullable<DomDiscovery["empty"]> = [];
   const pages = new Set<string>();
   const surface: SurfaceAction[] = [];
   const apiCalls: ApiCall[] = [];
@@ -163,6 +169,19 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
     if (sameOrigin && current.origin !== start.origin) continue;
 
     visited.push(snapshot.url);
+    const why = emptyReason(
+      view,
+      options.loginPath !== undefined ? { loginPath: options.loginPath } : {},
+    );
+    // A crawl that follows a public "Log in" link lands on a sign-in page on
+    // purpose; only a redirect there, or the recipe's own path, means signed out.
+    const redirected = pageKey(snapshot.url) !== pageKey(next.url);
+    if (
+      why !== undefined &&
+      (why.code !== "sign_in" || redirected || options.loginPath !== undefined)
+    ) {
+      empty.push({ url: snapshot.url, code: why.code, reason: why.message });
+    }
     const index = indexNodes(snapshot.nodes);
     const from = stateFor(snapshot.url, states);
     pages.add(from.id);
@@ -396,6 +415,7 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
     visited,
     pages: [...pages],
     ...(unreached.length > 0 ? { unreached } : {}),
+    ...(empty.length > 0 ? { empty } : {}),
     ...(queued > 0 && (visited.length >= maxPages || proposals.length >= maxOps)
       ? { truncated: { limit, value: limit === "max-pages" ? maxPages : maxOps, queued } }
       : {}),

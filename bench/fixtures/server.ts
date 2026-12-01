@@ -1,6 +1,7 @@
 import { buildInjectionApp } from "./injection/v1/app.js";
 import { buildLibraryApp } from "./library/v1/app.js";
 import { buildPortalApp } from "./portal/v1/app.js";
+import { buildSpaApp } from "./spa/v1/app.js";
 import { buildStoreApp } from "./store/v1/app.js";
 import { buildSupportApp } from "./support/v1/app.js";
 import { buildWizardApp } from "./wizard/v1/app.js";
@@ -18,6 +19,7 @@ const fixtures = {
   library: { build: buildLibraryApp, label: "library", port: "4120" },
   support: { build: buildSupportApp, label: "support", port: "4121" },
   injection: { build: buildInjectionApp, label: "injection", port: "4130" },
+  spa: { build: buildSpaApp, label: "spa", port: "4140" },
 } as const;
 
 type FixtureName = keyof typeof fixtures;

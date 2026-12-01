@@ -163,7 +163,8 @@ describe.skipIf(!ENABLED)("harness helpers on a live page", () => {
     } finally {
       await harness.close();
     }
-  });
+    // Three settled verbs take about 4.8s; the 5s default fails under a full run.
+  }, 20_000);
 });
 
 // The mock-engine assertions live at the substrate level; the harness is a

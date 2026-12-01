@@ -149,8 +149,16 @@ export async function verifyOp(options: VerifyOptions): Promise<VerifyReport> {
     op: options.op.name,
     verified,
     impls,
-    ...(verified ? {} : { reason: "every impl failed" }),
+    ...(verified ? {} : { reason: failureReason(impls) }),
   };
+}
+
+/** Why no impl verified, naming each impl's own reason so the cause reaches the terminal. */
+export function failureReason(impls: ImplReport[]): string {
+  const reasons = impls
+    .filter((impl) => impl.reason !== undefined)
+    .map((impl) => `${impl.tier}: ${impl.reason}`);
+  return reasons.length === 0 ? "every impl failed" : `every impl failed (${reasons.join("; ")})`;
 }
 
 async function runOnce(input: {

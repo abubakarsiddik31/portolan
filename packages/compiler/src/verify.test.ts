@@ -2,7 +2,7 @@ import type { OpDef, SiteMap } from "@abubakarsiddiik/protocol";
 import { describe, expect, it } from "vitest";
 
 import { pool } from "./pool.js";
-import { distinctSets, minParamSets, verifyOp } from "./verify.js";
+import { distinctSets, failureReason, minParamSets, verifyOp } from "./verify.js";
 
 const MAP = {
   site: "test",
@@ -42,6 +42,18 @@ describe("verifyOp", () => {
       impls: [],
       reason: "at least 3 param sets are required",
     });
+  });
+});
+
+describe("failureReason", () => {
+  it("names each impl's own reason, so the cause reaches the terminal", () => {
+    expect(
+      failureReason([
+        { tier: "ui", verified: false, runs: [], reason: "step 0: locator did not resolve" },
+        { tier: "url", verified: false, runs: [] },
+      ]),
+    ).toBe("every impl failed (ui: step 0: locator did not resolve)");
+    expect(failureReason([])).toBe("every impl failed");
   });
 });
 

@@ -860,3 +860,108 @@ describe.skipIf(!ENABLED)("substrate act", () => {
     });
   });
 });
+
+describe("settle waits on the page's own requests", () => {
+  /**
+   * A page whose tree and pending requests follow a script: each snapshot
+   * advances the clock-free timeline by one step, so a test states exactly
+   * what settle sees on every poll.
+   */
+  function scripted(
+    steps: Array<{ names: string[]; pending?: string[] }>,
+    url = "https://app.test/titles",
+  ) {
+    let step = 0;
+    const current = () => steps[Math.min(step, steps.length - 1)] ?? { names: [] };
+    const engine = {
+      navigate: async () => ({ url, title: "", status: null }),
+      snapshot: async () => {
+        const at = current();
+        step += 1;
+        return {
+          doc: 1,
+          v: 0,
+          url,
+          title: "",
+          nodes: at.names.map((name, index) => ({
+            nodeId: String(index),
+            role: "button",
+            name,
+            ignored: false,
+            visible: true,
+            properties: {},
+            childIds: [],
+          })),
+        };
+      },
+      pending: () =>
+        (steps[Math.min(Math.max(0, step - 1), steps.length - 1)]?.pending ?? []).map(
+          (pendingUrl) => ({
+            url: pendingUrl,
+            type: "Fetch",
+            ageMs: 0,
+          }),
+        ),
+      dispatch: async () => ({ ok: true, doc: 1, v: 0, url, title: "", effects: [] }),
+      evaluate: async () => undefined,
+      close: async () => undefined,
+    } as unknown as Engine;
+    return engine;
+  }
+
+  it("does not settle on a spinner while the page's data request is out", async () => {
+    const spinner = { names: ["Loading"], pending: ["https://app.test/api/v1/auth/refresh"] };
+    const engine = scripted([
+      ...Array.from({ length: 5 }, () => spinner),
+      { names: ["Loading"] },
+      { names: ["New Title", "Draft"] },
+    ]);
+    const view = await new Substrate(engine, { settleBudgetMs: 8_000 }).settle();
+    expect(view.snapshot.nodes.map((node) => node.name)).toEqual(["New Title", "Draft"]);
+    expect(view.unsettled).toBeUndefined();
+  }, 15_000);
+
+  it("ignores another host's request unless the policy allows it", async () => {
+    const tracker = { names: ["New Title"], pending: ["https://tracker.example/t.js"] };
+    const unguarded = await new Substrate(scripted([tracker]), { settleBudgetMs: 3_000 }).settle();
+    expect(unguarded.unsettled).toBeUndefined();
+
+    const guarded = await new Substrate(scripted([tracker]), {
+      settleBudgetMs: 1_500,
+      policy: { site: "app", allow: ["app.test", "tracker.example"] },
+    }).settle();
+    expect(guarded.unsettled?.pending).toEqual(["https://tracker.example/t.js"]);
+  }, 15_000);
+
+  it("waits on the same host on another port, and on a sibling subdomain", async () => {
+    const dev = { names: ["Loading"], pending: ["http://localhost:8000/api/titles"] };
+    const local = await new Substrate(scripted([dev], "http://localhost:5173/titles"), {
+      settleBudgetMs: 1_000,
+    }).settle();
+    expect(local.unsettled?.pending).toEqual(["http://localhost:8000/api/titles"]);
+
+    const api = { names: ["Loading"], pending: ["https://api.example.com/titles"] };
+    const sibling = await new Substrate(scripted([api], "https://app.example.com/titles"), {
+      settleBudgetMs: 1_000,
+    }).settle();
+    expect(sibling.unsettled?.pending).toEqual(["https://api.example.com/titles"]);
+  }, 15_000);
+
+  it("marks a capture unsettled when the budget runs out with requests pending", async () => {
+    const stuck = { names: ["Loading"], pending: ["https://app.test/api/v1/titles"] };
+    const view = await new Substrate(scripted([stuck]), { settleBudgetMs: 1_000 }).settle();
+    expect(view.unsettled?.pending).toEqual(["https://app.test/api/v1/titles"]);
+  }, 15_000);
+
+  it("sees a change past the first 4000 characters of a long page", async () => {
+    const nav = Array.from({ length: 400 }, (_, index) => `Navigation item ${index}`);
+    const engine = scripted([
+      { names: [...nav, "Loading"] },
+      { names: [...nav, "Loading"] },
+      { names: [...nav, "Loading"] },
+      { names: [...nav, "Title 1"] },
+    ]);
+    const view = await new Substrate(engine, { settleBudgetMs: 8_000 }).settle();
+    expect(view.snapshot.nodes.at(-1)?.name).toBe("Title 1");
+  }, 15_000);
+});

@@ -316,6 +316,7 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
             ? { urls: extraUrls }
             : {}),
         ...(routes.length > 0 ? { routes } : {}),
+        ...loginPathOf(input.storageState),
         ...(input.explore === true
           ? {
               explore: {
@@ -1123,4 +1124,15 @@ async function waitForServer(baseUrl: string, timeoutMs = 60_000): Promise<void>
   }
 
   throw new Error(`the app did not answer at ${baseUrl}: ${lastError}`);
+}
+
+/** The sign-in path from the saved login recipe, so the crawl can name a redirect to it. */
+function loginPathOf(storageState: string | undefined): { loginPath?: string } {
+  if (storageState === undefined) return {};
+  try {
+    const recipe = readRecipe(storageState);
+    return recipe === undefined ? {} : { loginPath: new URL(recipe.url).pathname };
+  } catch {
+    return {};
+  }
 }

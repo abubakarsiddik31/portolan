@@ -13,6 +13,7 @@ import {
 } from "@abubakarsiddiik/sources";
 import {
   controlLabel,
+  emptyReason,
   isIconLabel,
   loadPolicy,
   type PolicyRule,
@@ -205,7 +206,20 @@ async function recordOne(
         .filter((candidate) => candidate.role === "button" || candidate.role === "link")
         .slice(0, 15)
         .map((candidate) => `${candidate.role} "${candidate.name}"`);
-      return { id: gap.id, status: "not_found", affordances };
+      // Say why when the page itself looks wrong: still loading, on sign-in,
+      // or built so the accessibility tree cannot see it.
+      const why = emptyReason(view);
+      const detail =
+        why?.message ??
+        (view.unsettled !== undefined && view.unsettled.pending.length > 0
+          ? `page still loading: waiting on ${view.unsettled.pending.slice(0, 3).join(", ")}`
+          : undefined);
+      return {
+        id: gap.id,
+        status: "not_found",
+        ...(detail !== undefined ? { detail } : {}),
+        affordances,
+      };
     }
 
     if (node.properties.disabled === true) {

@@ -167,15 +167,14 @@ This is the product. The browser is rentable; the quality bar here is not.
 
 ### 5.1 Quiescence (the browser owns timing)
 
-Do not trust `networkidle` alone. Settle when **all** hold, or when the cap fires:
+Do not trust `networkidle` alone: a real app keeps polls, long polls, event streams and third-party tags open, so the network is never idle. Settle when **both** hold for 750ms, or when the budget (8s by default) runs out:
 
-1. `document.readyState === "complete"`.
-2. No in-flight `Network.requestWillBeSent` without a matching `loadingFinished`/`loadingFailed` for `quietMs` (250ms).
-3. No DOM mutations (`MutationObserver`, main frame) for `mutationMs` (150ms).
-4. No pending `requestAnimationFrame` storm (optional, P1).
-5. Hard cap `capMs` (3,000ms) → `ready: "partial"`.
+1. The captured tree is unchanged: every node's role and name hash to the same value on consecutive captures (polled every 250ms).
+2. No request the page renders from is in flight. Counted: Fetch, XHR and Script requests to the page's own host or a host the egress policy allows. A request stops counting when it finishes or fails (`loadingFinished`, `loadingFailed`), 1s after its headers (the body is still arriving), at once when it streams (`text/event-stream`, ndjson), and when it has been open 3s: its path is then treated as a long poll for the rest of the session. WebSocket and EventSource connections never count.
 
-Track network via CDP events; track mutations with one injected observer. Cache the tier decision per domain (P1).
+Any change to either restarts the window, so a spinner shown while a token refresh or a list call is out is not captured as the page. When the budget runs out the capture is returned marked `unsettled`, with the requests still pending, and `emptyReason` turns that into "page still loading: waiting on ...".
+
+The CDP session is per page, so requests made by a service worker or inside an out-of-process iframe are not seen.
 
 Verification and tier executors resolve locators and states only against a settled capture. A `ui` step that misses re-settles and retries before failing, so a client-rendered shell that hydrates after `domcontentloaded` is not mistaken for a broken locator.
 

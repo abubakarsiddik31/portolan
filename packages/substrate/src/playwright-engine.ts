@@ -26,6 +26,7 @@ import {
   type Snapshot,
 } from "./engine.js";
 import { type DomTree, ICON_ROLES, iconName } from "./icons.js";
+import { type SessionState, saveSessionBack } from "./session-file.js";
 
 type AuthLocation = {
   source: "localStorage" | "sessionStorage" | "cookie";
@@ -64,6 +65,12 @@ export type PlaywrightEngineOptions = {
    * password.
    */
   storageState?: BrowserContextOptions["storageState"];
+  /**
+   * When `storageState` is a file, merge the browser's session back into it
+   * on `close()`. An app that rotates its refresh token on every use would
+   * otherwise leave the file signed out after one run. Default true.
+   */
+  saveStorageState?: boolean;
   /**
    * Abort every request whose method can change server state (anything but
    * GET, HEAD, and OPTIONS). A read-only guard that holds whatever the page's
@@ -244,6 +251,8 @@ export class PlaywrightEngine implements Engine {
   private downloadPromise: Promise<DownloadInfo | undefined> | undefined;
   private lastDownload: DownloadInfo | undefined;
   private downloadWaiters: Array<(info: DownloadInfo | undefined) => void> = [];
+  /** The session file to update on close, when the session came from one. */
+  private sessionPath: string | undefined;
 
   private constructor(
     private readonly browser: Browser,
@@ -295,6 +304,10 @@ export class PlaywrightEngine implements Engine {
       options.timeoutMs ?? 30_000,
       ownsBrowser,
     );
+
+    if (typeof options.storageState === "string" && options.saveStorageState !== false) {
+      engine.sessionPath = options.storageState;
+    }
 
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame()) engine.doc += 1;
@@ -537,6 +550,15 @@ export class PlaywrightEngine implements Engine {
   }
 
   async close(): Promise<void> {
+    if (this.sessionPath !== undefined) {
+      const path = this.sessionPath;
+      this.sessionPath = undefined;
+      try {
+        saveSessionBack(path, (await this.context.storageState()) as SessionState);
+      } catch {
+        // A closed context or an unwritable file keeps the saved session as it was.
+      }
+    }
     try {
       if (this.ownsBrowser) await this.browser.close();
       else await this.context.close();

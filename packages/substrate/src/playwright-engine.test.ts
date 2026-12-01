@@ -1,4 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -335,4 +338,64 @@ describe.skipIf(!ENABLED)("playwright engine, shared browser", () => {
 
     expect(handle.browser.isConnected()).toBe(false);
   });
+});
+
+describe.skipIf(!ENABLED)("playwright engine, rotating session", () => {
+  it("writes a rotated refresh token back so the next session stays signed in", async () => {
+    // Each token works once; a load with it signs in and rotates it.
+    let issued = "t1";
+    const rotating = createServer((request, response) => {
+      const sent = /refresh_token=(\w+)/.exec(request.headers.cookie ?? "")?.[1];
+      if (sent === issued) {
+        issued = `t${Number(issued.slice(1)) + 1}`;
+        response.writeHead(200, {
+          "content-type": "text/html",
+          "set-cookie": `refresh_token=${issued}; Path=/; HttpOnly`,
+        });
+        response.end("<title>signed in</title>");
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/html" }).end("<title>sign in</title>");
+    });
+    await new Promise<void>((resolve) => rotating.listen(0, "127.0.0.1", resolve));
+    const address = rotating.address();
+    if (address === null || typeof address === "string") throw new Error("no port");
+    const url = `http://127.0.0.1:${address.port}/`;
+
+    const dir = mkdtempSync(join(tmpdir(), "portolan-rotate-"));
+    const path = join(dir, "auth.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        cookies: [
+          {
+            name: "refresh_token",
+            value: "t1",
+            domain: "127.0.0.1",
+            path: "/",
+            expires: -1,
+            httpOnly: true,
+            secure: false,
+            sameSite: "Lax",
+          },
+        ],
+        origins: [],
+      }),
+    );
+
+    try {
+      for (let run = 0; run < 2; run += 1) {
+        const engine = await PlaywrightEngine.launch({
+          executablePath: chromePath(),
+          storageState: path,
+          launchArgs: process.env.CI === "true" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [],
+        });
+        expect((await engine.navigate(url)).title).toBe("signed in");
+        await engine.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await new Promise<void>((resolve) => rotating.close(() => resolve()));
+    }
+  }, 60_000);
 });

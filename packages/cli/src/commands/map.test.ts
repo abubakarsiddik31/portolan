@@ -8,7 +8,7 @@ import type { OpProposal } from "@abubakarsiddiik/sources";
 import type { SemanticNode, Snapshot, Substrate } from "@abubakarsiddiik/substrate";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { runMapBuild, seedPolicy, setupFor } from "./map.js";
+import { crawlNotes, runMapBuild, seedPolicy, setupFor } from "./map.js";
 import { blockedHosts, runPolicyAllow } from "./policy.js";
 
 const dirs: string[] = [];
@@ -1028,5 +1028,33 @@ describe("build journal", () => {
     expect(lines[0]).toMatchObject({ site: "app", verified: ok.verified });
     expect(lines[0].coverage_after.mapped).toBeGreaterThan(0);
     expect(lines[1].error).toContain("nothing verified");
+  });
+});
+
+describe("crawlNotes", () => {
+  it("says when the crawl landed somewhere other than --url", () => {
+    expect(
+      crawlNotes("https://app.test/titles", { visited: ["https://app.test/sign-in?next=/titles"] }),
+    ).toEqual([
+      "the crawl landed on /sign-in, not /titles; if that is a sign-in page, the session is missing or expired (portolan auth login)",
+    ]);
+  });
+
+  it("names the first recorded task", () => {
+    expect(
+      crawlNotes("https://app.test/", { visited: ["https://app.test/"] }, [
+        {
+          message:
+            "could not open https://app.test/: egress blocked: GET https://app.test/ (not_allowed)",
+        },
+        { message: "second" },
+      ]),
+    ).toEqual([
+      "first task: could not open https://app.test/: egress blocked: GET https://app.test/ (not_allowed)",
+    ]);
+  });
+
+  it("says nothing when the crawl started where it was sent", () => {
+    expect(crawlNotes("https://app.test/a", { visited: ["https://app.test/a#x"] })).toEqual([]);
   });
 });

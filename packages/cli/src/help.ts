@@ -63,6 +63,9 @@ Options (login):
   --submit "<button>"    the submit button's name (default: a button that reads like one)
   --script <file.mjs>    instead of --fill: a module whose default export is
                          async (page) => void and leaves the page signed in
+  --wait-for <path|css>  signed in once the URL reaches this path or this element
+                         shows; without it a terminal asks you to press Enter, and
+                         elsewhere the URL must leave the page the start URL landed on
   --timeout-ms <n>       how long to wait for a person to sign in (default 300000)
   --chrome <path>        Chrome binary
 ${CONFIG_FLAG}

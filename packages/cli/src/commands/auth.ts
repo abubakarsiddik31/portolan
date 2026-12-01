@@ -1,17 +1,15 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 import { authStatePath, loginCommand, type QaEnvironment } from "@abubakarsiddiik/qa";
-import { findChrome, PlaywrightEngine, Substrate } from "@abubakarsiddiik/substrate";
+import {
+  findChrome,
+  isEmptySession,
+  PlaywrightEngine,
+  type SessionState,
+  Substrate,
+  writeSessionFile,
+} from "@abubakarsiddiik/substrate";
 
 import { type AuthRecipe, describeExpiry, replayRecipe, sessionExpiry } from "./auth-recipe.js";
 
@@ -29,6 +27,11 @@ export type AuthLoginInput = {
    * set it replaces the URL heuristic.
    */
   confirm?: () => Promise<void>;
+  /**
+   * What signed in looks like: a path (`/dashboard`) the URL must reach, or a
+   * CSS selector that must be on the page. Replaces the URL heuristic.
+   */
+  waitFor?: string;
   /**
    * Sign in headless by replaying this recipe instead of waiting for a person.
    * The recipe is saved next to the session so `auth refresh` can replay it.
@@ -82,7 +85,7 @@ export async function runAuthLogin(
         engine,
         deps.substrateFor?.(engine) ?? new Substrate(engine),
       );
-      writeSessionFile(out, JSON.stringify(await engine.storageState(), null, 2));
+      await saveSession(engine, out);
       writeSessionFile(recipePath(out), JSON.stringify(input.recipe, null, 2));
       log(`saved storage state to ${out}`);
       return { out };
@@ -90,29 +93,50 @@ export async function runAuthLogin(
 
     const start = new URL(input.url);
     await engine.navigate(input.url);
-    log(`sign in in the browser window; waiting for the URL to leave ${start.pathname}`);
+    // An app that sends visitors to /sign-in has left the start path before
+    // anyone typed a thing, so the page it landed on is the sign-in page.
+    const landed = new URL(engine.url(), start);
+    const waitFor = input.waitFor;
 
     if (input.confirm !== undefined) {
+      log("sign in in the browser window");
       await input.confirm();
     } else {
-      const deadline = now() + (input.timeoutMs ?? 5 * 60 * 1000);
-      let current = engine.url();
-      let left = current !== input.url && pathOf(current) !== start.pathname;
+      log(
+        waitFor !== undefined
+          ? `sign in in the browser window; waiting for ${waitFor}`
+          : `sign in in the browser window; waiting for the URL to leave ${landed.pathname}`,
+      );
+      const signedIn = async (): Promise<boolean> => {
+        const current = new URL(engine.url(), start);
+        if (waitFor === undefined) {
+          // A hop to an identity provider on another host is not the app yet.
+          return (
+            current.origin === start.origin &&
+            `${current.origin}${current.pathname}` !== `${landed.origin}${landed.pathname}`
+          );
+        }
+        if (waitFor.startsWith("/")) return current.pathname === waitFor;
+        return engine.withPage(async (page) => (await page.$(waitFor)) !== null).catch(() => false);
+      };
 
-      while (!left && now() < deadline) {
+      const deadline = now() + (input.timeoutMs ?? 5 * 60 * 1000);
+      let done = await signedIn();
+      while (!done && now() < deadline) {
         await sleep(500);
-        current = engine.url();
-        left = pathOf(current) !== start.pathname;
+        done = await signedIn();
       }
 
-      if (!left) {
+      if (!done) {
         throw new Error(
-          `timed out waiting for sign-in at ${input.url}; the page is still on ${start.pathname}`,
+          waitFor !== undefined
+            ? `timed out waiting for sign-in at ${input.url}; ${waitFor} never appeared`
+            : `timed out waiting for sign-in at ${input.url}; the page is still on ${landed.pathname}`,
         );
       }
     }
 
-    writeSessionFile(out, JSON.stringify(await engine.storageState(), null, 2));
+    await saveSession(engine, out);
     log(`saved storage state to ${out}`);
 
     return { out };
@@ -154,30 +178,15 @@ export async function runAuthRefresh(
   );
 }
 
-function pathOf(url: string): string {
-  try {
-    return new URL(url).pathname;
-  } catch {
-    return url;
+/** Save the browser's session, refusing one that holds nothing to sign in with. */
+async function saveSession(engine: PlaywrightEngine, out: string): Promise<void> {
+  const state = (await engine.storageState()) as SessionState;
+  if (isEmptySession(state)) {
+    throw new Error(
+      `the browser holds no cookies or localStorage at ${engine.url()}, so there is no session to save; finish signing in first`,
+    );
   }
-}
-
-/**
- * Write a session so it is never readable by anyone else, not even briefly:
- * the file is created 0600 in a 0700 directory and renamed into place, so a
- * reader sees the old session or the new one, never a partial write.
- */
-function writeSessionFile(path: string, body: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(temp, `${body}\n`, { mode: 0o600 });
-    renameSync(temp, path);
-  } catch (error) {
-    rmSync(temp, { force: true });
-    throw error;
-  }
-  chmodSync(path, 0o600);
+  writeSessionFile(out, JSON.stringify(state, null, 2));
 }
 
 export type EnvLoginTarget = { url: string; out: string };

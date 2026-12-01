@@ -30,7 +30,7 @@ import { runCompile } from "./commands/compile.js";
 import { runCoverageDiff } from "./commands/diff.js";
 import { runExportSkills } from "./commands/export-skills.js";
 import { runInit } from "./commands/init.js";
-import { type MapBuildInput, runMapBuild } from "./commands/map.js";
+import { crawlNotes, type MapBuildInput, runMapBuild } from "./commands/map.js";
 import { runMcp, watchPortFrom } from "./commands/mcp.js";
 import { runMigrate } from "./commands/migrate.js";
 import { blockedHosts, runPolicyAllow } from "./commands/policy.js";
@@ -90,6 +90,8 @@ export type CliDeps = {
   sync?: typeof runSync;
   auth?: typeof runAuthLogin;
   authRefresh?: typeof runAuthRefresh;
+  /** Whether a person can answer at stdin. Default: process.stdin.isTTY. */
+  interactive?: boolean;
   verify?: typeof runVerify;
   exportSkills?: typeof runExportSkills;
   bench?: typeof runBench;
@@ -133,6 +135,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         out(`initialized ${result.dir}`);
         for (const file of result.files) out(`  wrote ${file}`);
         for (const file of result.skipped) out(`  kept  ${file}`);
+        if (stringFlag(args, "url") === undefined) {
+          out(
+            `the site policy allows no hosts yet; allow your app with: portolan policy allow --site ${result.config.site} <host>`,
+          );
+        }
         return 0;
       }
 
@@ -239,15 +246,27 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         let confirm: (() => Promise<void>) | undefined;
         const fills = listFlag(args, "fill");
         const scriptPath = stringFlag(args, "script");
+        const waitFor = stringFlag(args, "wait-for");
+        const unattended = fills.length > 0 || scriptPath !== undefined;
+        const interactive = deps.interactive ?? process.stdin.isTTY === true;
         let recipe: AuthRecipe | undefined;
+        // A person at the terminal says when the sign-in, MFA included, is done.
+        const pressEnter = async (): Promise<void> => {
+          const rl = createInterface({ input: process.stdin, output: process.stderr });
+          try {
+            await rl.question("Finish signing in (including MFA), then press Enter here: ");
+          } finally {
+            rl.close();
+          }
+        };
 
         if (envName !== undefined) {
           if (url !== undefined || outPath !== undefined) {
             throw new Error("--env takes its sign-in page and session path from the config");
           }
-          if (!process.stdin.isTTY && recipe === undefined) {
+          if (!interactive && !unattended && waitFor === undefined) {
             throw new Error(
-              "auth login --env needs a terminal for a person to confirm the sign-in, or --fill/--script to sign in unattended",
+              "auth login --env needs a terminal for a person to confirm the sign-in, --wait-for, or --fill/--script to sign in unattended",
             );
           }
           const qa = loadQaConfig(stringFlag(args, "config"), process.env, { warn: err }).config;
@@ -259,15 +278,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           );
           url = target.url;
           outPath = target.out;
-          confirm = async () => {
-            const rl = createInterface({ input: process.stdin, output: process.stderr });
-            try {
-              await rl.question("Finish signing in (including MFA), then press Enter here: ");
-            } finally {
-              rl.close();
-            }
-          };
         }
+        if (waitFor === undefined && interactive) confirm = pressEnter;
 
         if (url === undefined) throw new Error("auth login needs --url <sign-in page> or --env");
         if (fills.length > 0 || scriptPath !== undefined) {
@@ -285,6 +297,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           url,
           ...(recipe !== undefined ? { recipe } : {}),
           ...(confirm !== undefined ? { confirm } : {}),
+          ...(waitFor !== undefined ? { waitFor } : {}),
           ...(outPath !== undefined ? { out: outPath } : {}),
           ...(stringFlag(args, "chrome") !== undefined
             ? { chrome: stringFlag(args, "chrome") }
@@ -680,6 +693,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         out(
           `drafted ${result.draft.proposals.length} ops, ${result.draft.tasks.length} tasks at ${result.draftPath}`,
         );
+        // An empty crawl says why, or at least where it ended up.
+        if (result.draft.proposals.length === 0) {
+          for (const note of crawlNotes(buildInput.url, result.discovery, result.draft.tasks)) {
+            out(note);
+          }
+        }
         const blocked = blockedHosts(result.draft.tasks.map((task) => task.message));
         if (blocked.length > 0) {
           out(

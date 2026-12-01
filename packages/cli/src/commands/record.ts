@@ -12,6 +12,8 @@ import {
   writeCapabilities,
 } from "@abubakarsiddiik/sources";
 import {
+  controlLabel,
+  isIconLabel,
   loadPolicy,
   type PolicyRule,
   ruleMatchesLabel,
@@ -178,6 +180,10 @@ async function recordOne(
     if (WRITE_VERB.test(name)) {
       return { id: gap.id, status: "skipped", detail: "looks like a write; pass --writes" };
     }
+    // The name came from an icon, so the label rules above cannot vouch for it.
+    if (isIconLabel(name)) {
+      return { id: gap.id, status: "skipped", detail: "icon-only control; pass --writes" };
+    }
   }
 
   const page = gap.pages?.[0] ?? gap.page;
@@ -190,7 +196,7 @@ async function recordOne(
       (candidate) =>
         candidate.role === gap.trigger.kind &&
         candidate.visible &&
-        nameFitsTemplate(gap.trigger.name, candidate.name),
+        nameFitsTemplate(gap.trigger.name, controlLabel(candidate)),
     );
 
     if (node === undefined) {
@@ -229,7 +235,12 @@ async function recordOne(
       at: new Date().toISOString(),
       ref,
       do: "click",
-      locator: { role: entry.role, name: entry.name, ordinal: entry.ordinal },
+      locator: {
+        role: entry.role,
+        name: entry.name,
+        ...(entry.icon !== undefined ? { icon: entry.icon } : {}),
+        ordinal: entry.ordinal,
+      },
       doc: result.doc,
       v: result.v,
       url: result.url,

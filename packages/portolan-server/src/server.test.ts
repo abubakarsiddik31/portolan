@@ -216,6 +216,7 @@ describe("server", () => {
         "view",
         "act",
         "read",
+        "screenshot",
         "fallback_done",
       ]);
     } finally {

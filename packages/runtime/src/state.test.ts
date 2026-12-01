@@ -23,6 +23,7 @@ function node(partial: Partial<SemanticNode> & Pick<SemanticNode, "role">): Sema
     properties: {},
     childIds: [],
     ...(partial.test_id !== undefined ? { test_id: partial.test_id } : {}),
+    ...(partial.icon !== undefined ? { icon: partial.icon } : {}),
     ...(partial.backendNodeId !== undefined ? { backendNodeId: partial.backendNodeId } : {}),
     ...(partial.bounds !== undefined ? { bounds: partial.bounds } : {}),
   };
@@ -267,5 +268,23 @@ describe("matchUrl", () => {
 
   it("ignores the query string", () => {
     expect(matchUrl("/search", "http://x/search?q=tee")).toBe(true);
+  });
+});
+
+describe("icon locators", () => {
+  it("match only nameless nodes with that icon, in icon order", () => {
+    const nodes = [
+      node({ nodeId: "1", role: "button", name: "Trash" }),
+      node({ nodeId: "2", role: "button" }),
+      node({ nodeId: "3", role: "button", icon: "trash" }),
+      node({ nodeId: "4", role: "button", icon: "trash" }),
+    ];
+    expect(matchingNodes(nodes, { role: "button", icon: "trash" }).map((n) => n.nodeId)).toEqual([
+      "3",
+      "4",
+    ]);
+    expect(
+      matchingNodes(nodes, { role: "button", icon: "trash", ordinal: 1 }).map((n) => n.nodeId),
+    ).toEqual(["4"]);
   });
 });

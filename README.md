@@ -88,7 +88,7 @@ Setup
 
 Use once the tools and a map are available
 8. Call open_site with the site name. Read the returned map and use call for named operations. Never invent operation names or parameters.
-9. Use view, act, and read only when no operation fits, then close the fallback scope with fallback_done. If a site has no map, call open_url with a URL and one intent first; that records a trace you can build a map from.
+9. Use view, act, and read only when no operation fits (and screenshot when view says the page has images or charts it cannot describe), then close the fallback scope with fallback_done. If a site has no map, call open_url with a URL and one intent first; that records a trace you can build a map from.
 10. Put an idempotency key on every write. Ask me before any irreversible operation. If a call returns unknown_outcome, do not retry; inspect the outcome check and report.
 11. If an operation returns needs_confirmation, ask me before re-calling it with confirm: true.
 12. After each task, summarize the operations called, the results, and any typed errors.

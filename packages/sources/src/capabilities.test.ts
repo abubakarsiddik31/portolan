@@ -1,7 +1,8 @@
 import type { OpDef } from "@abubakarsiddiik/protocol";
+import { ruleMatchesLabel } from "@abubakarsiddiik/substrate";
 import { describe, expect, it } from "vitest";
 
-import { agedOf, buildCapabilities, coverageOf, gapsOf } from "./capabilities.js";
+import { agedOf, buildCapabilities, coverageOf, DEFAULT_RULES, gapsOf } from "./capabilities.js";
 import type { DomDiscovery } from "./dom.js";
 import type { OpProposal, SurfaceAction } from "./types.js";
 
@@ -509,5 +510,20 @@ describe("buildCapabilities", () => {
     expect(
       ledger.capabilities.find((item) => item.trigger.name === "Add Application"),
     ).toMatchObject({ status: "mapped", op: "op_x" });
+  });
+});
+
+describe("default rules for icon-only controls", () => {
+  const category = (label: string) =>
+    DEFAULT_RULES.find((rule) => ruleMatchesLabel(rule, label))?.category;
+
+  it("classify a trash, power or close icon like the words they stand for", () => {
+    expect(category("[icon: trash]")).toBe("destructive");
+    expect(category("[icon: trash can]")).toBe("destructive");
+    expect(category("[icon: power]")).toBe("session");
+    expect(category("[icon: close]")).toBe("layout");
+    expect(category("[icon: settings]")).toBeUndefined();
+    // The icon words count only in an icon label, not in a page's own text.
+    expect(category("Recycle bin")).toBeUndefined();
   });
 });

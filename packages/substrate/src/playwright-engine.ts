@@ -25,6 +25,7 @@ import {
   type SemanticNode,
   type Snapshot,
 } from "./engine.js";
+import { type DomTree, ICON_ROLES, iconName } from "./icons.js";
 
 type AuthLocation = {
   source: "localStorage" | "sessionStorage" | "cookie";
@@ -135,7 +136,13 @@ const MAX_BODY_CHARS = 256 * 1024;
 type DomSnapshotResult = {
   strings: string[];
   documents: Array<{
-    nodes: { backendNodeId: number[]; attributes?: number[][] };
+    nodes: {
+      backendNodeId: number[];
+      attributes?: number[][];
+      parentIndex?: number[];
+      nodeName?: number[];
+      nodeValue?: number[];
+    };
     layout: { nodeIndex: number[]; bounds: number[][]; styles?: number[][] };
   }>;
 };
@@ -150,6 +157,10 @@ type LayoutInfo = {
 type SnapshotIndex = {
   layout: Map<number, LayoutInfo>;
   attributes: Map<number, Record<string, string>>;
+  /** Where each backend node sits in its document's tree, for icon naming. */
+  dom: Map<number, { tree: DomTree; index: number }>;
+  /** Visible `<canvas>` elements, which the accessibility tree leaves out. */
+  canvas: number;
 };
 
 type DescribedNode = {
@@ -379,13 +390,24 @@ export class PlaywrightEngine implements Engine {
     ]);
 
     const index = indexSnapshot(dom);
+    const nodes = ax.nodes.map((node) => toSemanticNode(node, index.layout, index.attributes));
+
+    for (const node of nodes) {
+      if (node.name.length > 0 || !ICON_ROLES.has(node.role) || node.backendNodeId === undefined) {
+        continue;
+      }
+      const place = index.dom.get(node.backendNodeId);
+      const icon = place === undefined ? undefined : iconName(place.tree, place.index);
+      if (icon !== undefined) node.icon = icon;
+    }
 
     return {
       doc: this.doc,
       v: this.v,
       url: this.page.url(),
       title: await this.page.title(),
-      nodes: ax.nodes.map((node) => toSemanticNode(node, index.layout, index.attributes)),
+      nodes,
+      ...(index.canvas > 0 ? { canvas: index.canvas } : {}),
     };
   }
 
@@ -460,7 +482,8 @@ export class PlaywrightEngine implements Engine {
   }
 
   async screenshot(): Promise<Uint8Array> {
-    return this.page.screenshot({ type: "png" });
+    // CSS pixels: a 2x display would otherwise send four times the bytes.
+    return this.page.screenshot({ type: "png", scale: "css" });
   }
 
   /**
@@ -1284,15 +1307,32 @@ function isJsonMime(mime: string | undefined): boolean {
 function indexSnapshot(snapshot: DomSnapshotResult): SnapshotIndex {
   const layout = new Map<number, LayoutInfo>();
   const attributes = new Map<number, Record<string, string>>();
+  const dom = new Map<number, { tree: DomTree; index: number }>();
+  const canvases: number[] = [];
 
   for (const document of snapshot.documents) {
     const nodes = document.nodes;
     const boxes = document.layout;
+    const tree: DomTree = { nodeName: [], value: [], attributes: [], children: [] };
 
     // Attributes exist for hidden nodes too, including closed-select options.
     nodes.backendNodeId.forEach((backendNodeId, index) => {
       const parsed = attributesFor(nodes.attributes?.[index], snapshot.strings);
       if (Object.keys(parsed).length > 0) attributes.set(backendNodeId, parsed);
+
+      const name = stringAt(snapshot.strings, nodes.nodeName?.[index]) ?? "";
+      tree.nodeName[index] = name;
+      tree.value[index] = stringAt(snapshot.strings, nodes.nodeValue?.[index]);
+      tree.attributes[index] = parsed;
+      tree.children[index] ??= [];
+      const parent = nodes.parentIndex?.[index];
+      if (parent !== undefined && parent >= 0) {
+        const siblings = tree.children[parent] ?? [];
+        siblings.push(index);
+        tree.children[parent] = siblings;
+      }
+      dom.set(backendNodeId, { tree, index });
+      if (name === "CANVAS") canvases.push(backendNodeId);
     });
 
     boxes.nodeIndex.forEach((nodeIndex, position) => {
@@ -1316,7 +1356,24 @@ function indexSnapshot(snapshot: DomSnapshotResult): SnapshotIndex {
     });
   }
 
-  return { layout, attributes };
+  const canvas = canvases.filter((id) => {
+    const info = layout.get(id);
+    return (
+      info !== undefined &&
+      info.bounds.width > 0 &&
+      info.bounds.height > 0 &&
+      info.display !== "none" &&
+      info.visibility !== "hidden" &&
+      Number(info.opacity) > 0
+    );
+  }).length;
+
+  return { layout, attributes, dom, canvas };
+}
+
+function stringAt(strings: string[], index: number | undefined): string | undefined {
+  if (index === undefined || index < 0) return undefined;
+  return strings[index];
 }
 
 function styleValue(strings: string[], index: number | undefined, fallback = ""): string {

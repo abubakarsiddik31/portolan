@@ -36,13 +36,21 @@ export function liftUi(input: {
     // A name that carries data (a count, an email) is matched by pattern, so
     // the op still finds the control when the data changes.
     const templated = templateName(action.locator.name);
-    const target: Locator = {
-      role: action.locator.role,
-      ...(templated !== action.locator.name
-        ? { name_re: templateRegex(templated) }
-        : { name: action.locator.name }),
-      ordinal: action.locator.ordinal,
-    };
+    const target: Locator =
+      action.locator.name.length === 0
+        ? // No name to match: the icon when there is one, else role and position.
+          {
+            role: action.locator.role,
+            ...(action.locator.icon !== undefined ? { icon: action.locator.icon } : {}),
+            ordinal: action.locator.ordinal,
+          }
+        : {
+            role: action.locator.role,
+            ...(templated !== action.locator.name
+              ? { name_re: templateRegex(templated) }
+              : { name: action.locator.name }),
+            ordinal: action.locator.ordinal,
+          };
 
     if (action.do === "click" || action.do === "check" || action.do === "uncheck") {
       steps.push({ do: action.do, target });

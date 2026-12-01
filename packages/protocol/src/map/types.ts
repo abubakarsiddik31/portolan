@@ -31,6 +31,11 @@ export type Locator = {
   label?: string;
   name?: string;
   name_re?: string;
+  /**
+   * For a control with no accessible name: what its icon says it is, e.g.
+   * "trash". Matches only nodes whose name is empty. Needs `role`.
+   */
+  icon?: string;
   /** Human hint for disambiguation, e.g. "product card". */
   ctx?: string;
   ordinal?: number;

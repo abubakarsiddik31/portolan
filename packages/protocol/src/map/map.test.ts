@@ -261,6 +261,15 @@ describe("site map schema", () => {
     expect(() => loadMap(map)).toThrow(MapValidationError);
   });
 
+  it("accepts an icon locator with a role, and rejects one without", () => {
+    const map = clone(STORE_MAP);
+    stateAt(map, 0).marks = [{ role: "button", icon: "trash", ordinal: 1 }];
+    expect(() => loadMap(map)).not.toThrow();
+
+    stateAt(map, 0).marks = [{ icon: "trash" }];
+    expect(() => loadMap(map)).toThrow(MapValidationError);
+  });
+
   it("rejects invalid JSON text", () => {
     expect(() => parseMap("{")).toThrow(MapValidationError);
   });

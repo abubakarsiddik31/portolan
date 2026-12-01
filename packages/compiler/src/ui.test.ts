@@ -17,6 +17,7 @@ function act(input: {
   do: TraceAct["do"];
   role: string;
   name: string;
+  icon?: string;
   value?: string;
 }): TraceAct {
   return {
@@ -24,7 +25,12 @@ function act(input: {
     at: new Date(0).toISOString(),
     ref: `e${input.index}`,
     do: input.do,
-    locator: { role: input.role, name: input.name, ordinal: 0 },
+    locator: {
+      role: input.role,
+      name: input.name,
+      ...(input.icon !== undefined ? { icon: input.icon } : {}),
+      ordinal: 0,
+    },
     ...(input.value !== undefined ? { value: input.value } : {}),
     doc: 1,
     v: input.index + 1,
@@ -117,5 +123,20 @@ describe("liftUi", () => {
       do: "click",
       target: { role: "button", name: "30 days", ordinal: 0 },
     });
+  });
+
+  it("matches a nameless control by its icon, and never by an empty name", () => {
+    const lift = liftUi({
+      segment: segment([
+        act({ index: 0, do: "click", role: "button", name: "", icon: "trash" }),
+        act({ index: 1, do: "click", role: "button", name: "" }),
+      ]),
+      returns: RETURNS,
+    });
+
+    expect(lift?.steps).toEqual([
+      { do: "click", target: { role: "button", icon: "trash", ordinal: 0 } },
+      { do: "click", target: { role: "button", ordinal: 0 } },
+    ]);
   });
 });

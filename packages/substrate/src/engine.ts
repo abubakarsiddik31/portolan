@@ -25,6 +25,12 @@ export type SemanticNode = {
   /** DOM attributes for this node, when it has a layout box. */
   attributes?: Record<string, string>;
   ignored: boolean;
+  /**
+   * For a button, link, menuitem or tab with no accessible name: what its icon
+   * says it is ("trash", "pencil"), read from the DOM. A guess, so it never
+   * replaces `name`. See `iconName`.
+   */
+  icon?: string;
   /** False when ignored, unstyled, zero-sized, or hidden by CSS. */
   visible: boolean;
   bounds?: Bounds;
@@ -40,6 +46,11 @@ export type Snapshot = {
   url: string;
   title: string;
   nodes: SemanticNode[];
+  /**
+   * Visible `<canvas>` elements. Chrome leaves them out of the accessibility
+   * tree, so a chart drawn on one is otherwise invisible to an agent.
+   */
+  canvas?: number;
 };
 
 export type NetworkEffect = {

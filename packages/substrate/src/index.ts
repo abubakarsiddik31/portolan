@@ -2,6 +2,7 @@ export * from "./affordances.js";
 export * from "./auth.js";
 export * from "./chrome.js";
 export * from "./engine.js";
+export * from "./icons.js";
 export * from "./playwright-engine.js";
 export * from "./policy.js";
 export * from "./reaper.js";

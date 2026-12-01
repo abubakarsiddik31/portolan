@@ -7,6 +7,8 @@ export type FallbackEffect = "read" | "write" | "irreversible";
 export type TraceLocator = {
   role: string;
   name: string;
+  /** What the control's icon says it is, when `name` is empty. */
+  icon?: string;
   ordinal: number;
 };
 
@@ -44,7 +46,16 @@ export type TraceRead = {
   text: string;
 };
 
-export type TraceEntry = TraceView | TraceAct | TraceRead;
+/** The agent looked at the page as an image. The pixels are never kept. */
+export type TraceScreenshot = {
+  kind: "screenshot";
+  at: string;
+  doc: number;
+  v: number;
+  url: string;
+};
+
+export type TraceEntry = TraceView | TraceAct | TraceRead | TraceScreenshot;
 
 export type Trace = {
   scope_id: string;
@@ -63,7 +74,7 @@ export type FallbackScope = {
   sid: string;
   intent: string;
   effect: FallbackEffect;
-  allowed: ["view", "act", "read"];
+  allowed: ["view", "act", "read", "screenshot"];
   expiresAt: number;
   started_at: string;
   ended_at?: string;
@@ -82,7 +93,7 @@ export type FallbackScopeInput = {
   now?: () => number;
 };
 
-const ALLOWED: ["view", "act", "read"] = ["view", "act", "read"];
+const ALLOWED: ["view", "act", "read", "screenshot"] = ["view", "act", "read", "screenshot"];
 const DEFAULT_TTL_MS = 10 * 60 * 1000;
 
 /**

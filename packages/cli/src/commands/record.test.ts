@@ -45,7 +45,15 @@ function fakeSubstrate(buttons: SemanticNode[], clicks: string[]): Substrate {
   const refs = {
     byNode: new Map(buttons.map((b) => [b.nodeId, { ref: `r_${b.nodeId}` }])),
     byRef: new Map(
-      buttons.map((b) => [`r_${b.nodeId}`, { role: b.role, name: b.name, ordinal: 0 }]),
+      buttons.map((b) => [
+        `r_${b.nodeId}`,
+        {
+          role: b.role,
+          name: b.name,
+          ...(b.icon !== undefined ? { icon: b.icon } : {}),
+          ordinal: 0,
+        },
+      ]),
     ),
   };
   let path = "/";
@@ -173,6 +181,42 @@ describe("map record --gaps", () => {
 
     expect(result.outcomes).toEqual([{ id: "home.button.create_key", status: "recorded" }]);
     expect(clicks).toEqual(["r_c"]);
+  });
+
+  it("leaves an icon-only control alone unless --writes, then records its icon locator", async () => {
+    const dir = tempDir();
+    const mapDir = ledgerOn(dir);
+    const ledger = JSON.parse(readFileSync(join(mapDir, "capabilities.json"), "utf8"));
+    ledger.capabilities = [
+      {
+        id: "home.button.icon_settings",
+        page: "home",
+        trigger: { kind: "button", name: "[icon: settings]" },
+        status: "missing",
+        source: "live",
+      },
+    ];
+    writeFileSync(join(mapDir, "capabilities.json"), JSON.stringify(ledger));
+    const clicks: string[] = [];
+    const substrate = fakeSubstrate([node("s", "", { icon: "settings" })], clicks);
+    const input = { site: "app", mapsDir: join(dir, "maps"), tracesDir: join(dir, "traces") };
+
+    const cautious = await runRecordGaps(input, { substrate });
+    expect(cautious.outcomes).toEqual([
+      {
+        id: "home.button.icon_settings",
+        status: "skipped",
+        detail: "icon-only control; pass --writes",
+      },
+    ]);
+    expect(clicks).toEqual([]);
+
+    const bold = await runRecordGaps({ ...input, writes: true }, { substrate });
+    expect(bold.outcomes).toEqual([{ id: "home.button.icon_settings", status: "recorded" }]);
+    expect(clicks).toEqual(["r_s"]);
+    const trace = JSON.parse(readFileSync(bold.tracesPath, "utf8").trim().split("\n")[0] ?? "{}");
+    const act = trace.entries.find((entry: { kind: string }) => entry.kind === "act");
+    expect(act.locator).toEqual({ role: "button", name: "", icon: "settings", ordinal: 0 });
   });
 
   it("makes map build cover exactly the capability a trace was recorded for", async () => {

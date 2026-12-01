@@ -18,6 +18,7 @@ function node(
     visible: partial.visible ?? true,
     properties: partial.properties ?? {},
     childIds: partial.childIds ?? [],
+    ...(partial.icon !== undefined ? { icon: partial.icon } : {}),
     ...(partial.backendNodeId !== undefined ? { backendNodeId: partial.backendNodeId } : {}),
     ...(partial.bounds !== undefined ? { bounds: partial.bounds } : {}),
   };
@@ -228,5 +229,43 @@ describe("hashRef", () => {
     expect(hashRef("a")).not.toBe(hashRef("b"));
     expect(hashRef("a")).toBeGreaterThanOrEqual(0);
     expect(hashRef("a")).toBeLessThan(2 ** 32);
+  });
+});
+
+describe("icon-only controls", () => {
+  it("counts ordinals among the same icon and keeps the icon on the entry", () => {
+    const map = buildRefMap(
+      [
+        node({ nodeId: "a", role: "button", backendNodeId: 10, bounds: rect() }),
+        node({ nodeId: "b", role: "button", icon: "trash", backendNodeId: 11, bounds: rect() }),
+      ],
+      1,
+    );
+    const entry = map.byNode.get("b");
+    expect(entry?.icon).toBe("trash");
+    expect(entry?.ordinal).toBe(0);
+  });
+
+  it("does not guess a replacement among several unnamed controls", () => {
+    const before = buildRefMap(
+      [node({ nodeId: "a", role: "button", icon: "trash", backendNodeId: 10, bounds: rect() })],
+      1,
+    );
+    const previous = before.byNode.get("a");
+    if (previous === undefined) throw new Error("no entry");
+    const after = buildRefMap(
+      [
+        node({ nodeId: "x", role: "button", icon: "trash", backendNodeId: 20, bounds: rect() }),
+        node({ nodeId: "y", role: "button", icon: "trash", backendNodeId: 21, bounds: rect() }),
+      ],
+      2,
+    );
+    expect(findReplacement(previous, after)).toBeUndefined();
+
+    const single = buildRefMap(
+      [node({ nodeId: "x", role: "button", icon: "trash", backendNodeId: 20, bounds: rect() })],
+      2,
+    );
+    expect(findReplacement(previous, single)).toBe(single.byNode.get("x")?.ref);
   });
 });

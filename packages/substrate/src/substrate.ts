@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
+
 import { type HttpAuth, readAuthExpression } from "./auth.js";
-import type { Action, Effect, Engine, NetworkEffect, Snapshot } from "./engine.js";
+import type { Action, Effect, Engine, NetworkEffect, PendingRequest, Snapshot } from "./engine.js";
 import { EngineError } from "./engine.js";
 import { type BlockedRequest, EgressGuard, type EgressPolicy, type Resolver } from "./policy.js";
 import { type RefMap, RefRegistry } from "./refs.js";
@@ -7,6 +9,12 @@ import { type RefMap, RefRegistry } from "./refs.js";
 export type SubstrateView = {
   snapshot: Snapshot;
   refs: RefMap;
+  /**
+   * Set when a settle ran out of budget: the page was still waiting on these
+   * requests, or (with none listed) its content was still changing. The view
+   * is what the page showed at that point, which may be a loading state.
+   */
+  unsettled?: { pending: string[] };
 };
 
 export type HttpRequest = {
@@ -160,35 +168,32 @@ export class Substrate {
    * belongs to the agent verbs, not the engine. A tier op may call this when
    * a capture misses content it expects, trading latency only on the miss.
    *
-   * The settle signal is capture stability: consecutive snapshots must agree
-   * on url, title, and node names for 750 ms, or the budget runs out.
-   * Exhaustion is not an error; the caller receives whatever is on the page,
-   * which is the pre-contract behavior.
+   * The settle signal is a quiet page: the captured tree has not changed and
+   * no data or code request to the page's own host (or a host the egress
+   * policy allows) has been in flight for 750 ms. Any change to either
+   * restarts the window, so a spinner shown while a token refresh or a list
+   * call is out is not mistaken for the page. Exhaustion is not an error; the
+   * caller receives whatever is on the page, marked `unsettled`.
    */
   async settle(): Promise<SubstrateView> {
-    const MIN_STABLE_MS = 750;
+    const QUIET_MS = 750;
     const deadline = Date.now() + this.settleBudgetMs;
     let view = await this.view();
     if (this.settleBudgetMs <= 0) return view;
 
     let last = "";
-    let stableSince: number | undefined;
+    let quietSince: number | undefined;
+    let pending: PendingRequest[] = [];
 
     while (Date.now() < deadline) {
-      const fingerprint = JSON.stringify([
-        view.snapshot.url,
-        view.snapshot.title,
-        view.snapshot.nodes
-          .map((node) => `${node.role}:${node.name}`)
-          .join("|")
-          .slice(0, 4000),
-      ]);
+      pending = this.pendingFor(view.snapshot.url);
+      const fingerprint = fingerprintOf(view.snapshot);
 
-      if (fingerprint === last) {
-        stableSince ??= Date.now();
-        if (Date.now() - stableSince >= MIN_STABLE_MS) return view;
+      if (fingerprint === last && pending.length === 0) {
+        quietSince ??= Date.now();
+        if (Date.now() - quietSince >= QUIET_MS) return view;
       } else {
-        stableSince = undefined;
+        quietSince = undefined;
         last = fingerprint;
       }
 
@@ -196,7 +201,38 @@ export class Substrate {
       view = await this.view();
     }
 
-    return view;
+    return { ...view, unsettled: { pending: pending.map((request) => request.url) } };
+  }
+
+  /** True when the page is still waiting on its own data or code. */
+  busy(): boolean {
+    return this.last !== undefined && this.pendingFor(this.last.url).length > 0;
+  }
+
+  /**
+   * The requests settle waits on: the page's own host and hosts the policy
+   * allows. A third-party script or tracker that never finishes is not the
+   * page's data, so it does not hold the capture.
+   */
+  private pendingFor(pageUrl: string): PendingRequest[] {
+    const all = this.engine.pending?.() ?? [];
+    if (all.length === 0) return all;
+
+    let host: string | undefined;
+    try {
+      host = new URL(pageUrl).host;
+    } catch {
+      host = undefined;
+    }
+
+    return all.filter((request) => {
+      try {
+        if (new URL(request.url).host === host) return true;
+      } catch {
+        return false;
+      }
+      return this.guard?.allows(request.url) === true;
+    });
   }
 
   async view(): Promise<SubstrateView> {
@@ -618,4 +654,19 @@ function stable(properties: Record<string, unknown>): string {
       .sort()
       .map((key) => [key, properties[key]]),
   );
+}
+
+/** What settle compares between captures: every node's role and name. */
+function fingerprintOf(snapshot: Snapshot): string {
+  const hash = createHash("sha1");
+  hash.update(snapshot.url);
+  hash.update("\u0000");
+  hash.update(snapshot.title);
+  for (const node of snapshot.nodes) {
+    hash.update("\u0000");
+    hash.update(node.role);
+    hash.update(":");
+    hash.update(node.name);
+  }
+  return `${snapshot.nodes.length}:${hash.digest("hex")}`;
 }

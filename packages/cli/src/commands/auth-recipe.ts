@@ -73,12 +73,22 @@ export async function replayRecipe(
   const loginPath = new URL(view.snapshot.url).pathname;
   const used = new Set<string>();
 
+  // A sign-in form an SPA renders after a config or session call can still be
+  // missing once the page has settled. Wait for it to appear before failing;
+  // a form that is there but does not match fails at once, naming its fields.
+  const started = Date.now();
+  while (fieldCount(view) === 0 && Date.now() - started < FIELD_WAIT_MS) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    view = await substrate.view();
+  }
+  const waited = Date.now() - started;
+
   for (const [index, fill] of fills.entries()) {
     const value = readSecret(fill.env, env);
     const node = findField(view, fill, index, used);
     if (node === undefined) {
       throw new Error(
-        `no field "${fill.name}" on ${loginPath}; the page offers: ${fieldNames(view).join(", ") || "no fields"}`,
+        `no field "${fill.name}" on ${loginPath}; the page offers: ${fieldNames(view).join(", ") || "no fields"}${waited >= FIELD_WAIT_MS ? ` (waited ${Math.round(waited / 1000)}s for the form)` : ""}`,
       );
     }
     used.add(node.nodeId);
@@ -144,6 +154,13 @@ function findField(
     // A label with no for= has no accessible name: fall back to field order.
     fields[Math.min(index, fields.length - 1)]
   );
+}
+
+/** How long the sign-in form gets to appear after the page settles. */
+const FIELD_WAIT_MS = 10_000;
+
+function fieldCount(view: SubstrateView): number {
+  return view.snapshot.nodes.filter((node) => node.visible && TEXT_ROLES.has(node.role)).length;
 }
 
 function fieldNames(view: SubstrateView): string[] {

@@ -56,6 +56,22 @@ export type Snapshot = {
    * tree: chart libraries draw them `aria-hidden`.
    */
   svg?: number;
+  /**
+   * Visible DOM elements that respond to a click (links, buttons, and nodes
+   * with a click listener), not counting `body` and the app's root containers.
+   * When this is high and the accessibility tree has no controls, the page is
+   * built in a way the tree cannot see.
+   */
+  clickable?: number;
+};
+
+/** A request the page is still waiting on. */
+export type PendingRequest = {
+  url: string;
+  /** CDP resource type: Fetch, XHR, or Script. */
+  type: string;
+  /** How long it has been in flight. */
+  ageMs: number;
 };
 
 export type NetworkEffect = {
@@ -174,5 +190,13 @@ export interface Engine {
    * loading it asked the site's backend for. Bodies are parsed JSON.
    */
   drainApiCalls?(): Promise<NetworkEffect[]>;
+  /**
+   * The data and code requests the page is still waiting on: Fetch, XHR and
+   * Script, not WebSocket or event streams. A request leaves the list when it
+   * finishes or fails, shortly after its headers when it streams, and when it
+   * has been open long enough to be a long poll. The substrate's settle waits
+   * on this so it does not capture a spinner as the page.
+   */
+  pending?(): PendingRequest[];
   close(): Promise<void>;
 }

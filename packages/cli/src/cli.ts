@@ -693,6 +693,10 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         out(
           `drafted ${result.draft.proposals.length} ops, ${result.draft.tasks.length} tasks at ${result.draftPath}`,
         );
+        // A page with no controls, or one that ended on sign-in, says why.
+        for (const page of (result.discovery?.empty ?? []).slice(0, 10)) {
+          out(`warning: ${page.reason}`);
+        }
         // An empty crawl says why, or at least where it ended up.
         if (result.draft.proposals.length === 0) {
           for (const note of crawlNotes(buildInput.url, result.discovery, result.draft.tasks)) {

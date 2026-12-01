@@ -61,24 +61,42 @@ export async function runUrlOp(input: UrlRunInput): Promise<UrlRunResult> {
   }
 
   const url = route.startsWith("http") ? route : new URL(route, base).toString();
-  // A target state with marks says what the page must show. Capture it only
-  // once the page has settled, then require it: a spinner, a redirect to
-  // sign-in, or an error page must not pass as the state. Maps whose states
-  // have no marks keep the fast, unchecked navigation.
+  // An op with no postcondition (a discovered link) proves nothing but that
+  // the navigation worked. When its target state has marks, it must land
+  // there: a redirect to sign-in or an error page does not pass. The first
+  // capture is taken at once to keep the tier fast; only a page that misses
+  // (often one still loading) is settled and checked again. An op with its
+  // own postconditions is judged by those, and unmarked targets keep the
+  // unchecked navigation.
   const targets = map.states.filter((state) => op.to.includes(state.id));
-  const checked = targets.length > 0 && targets.every((state) => state.marks.length > 0);
-  const view = await substrate.goto(url, { settle: checked });
+  const checked =
+    op.post.length === 0 && targets.length > 0 && targets.every((state) => state.marks.length > 0);
+  let view = await substrate.goto(url, { settle: false });
 
   if (checked) {
-    const landed = recognizeState(map, view.snapshot);
-    if (landed === undefined || !op.to.includes(landed.state.id)) {
-      return {
-        ok: false,
-        code: "op_broken",
-        message: `op "${op.name}" should land on ${op.to.join(" or ")}, but ${
-          new URL(view.snapshot.url).pathname
-        } is ${landed?.state.id ?? "no known state"}`,
-      };
+    const inTarget = (candidate: typeof view) => {
+      const match = recognizeState(map, candidate.snapshot);
+      return match !== undefined && op.to.includes(match.state.id);
+    };
+    if (!inTarget(view) && typeof substrate.settle === "function") {
+      view = await substrate.settle();
+    }
+    if (!inTarget(view)) {
+      const landed = recognizeState(map, view.snapshot);
+      const asked = trimPath(new URL(url).pathname);
+      const at = trimPath(new URL(view.snapshot.url).pathname);
+      // Another known state, or a redirect away from the requested path (to
+      // sign-in, say), is a failure. An unknown page at the requested path is
+      // a state the map has not caught up with, not a broken op.
+      if (landed !== undefined || at !== asked) {
+        return {
+          ok: false,
+          code: "op_broken",
+          message: `op "${op.name}" should land on ${op.to.join(" or ")}, but ${at} is ${
+            landed?.state.id ?? "no known state"
+          }`,
+        };
+      }
     }
   }
 
@@ -117,4 +135,8 @@ export async function runUrlOp(input: UrlRunInput): Promise<UrlRunResult> {
     state: finalState?.state.id ?? "unknown",
     url: view.snapshot.url,
   };
+}
+
+function trimPath(path: string): string {
+  return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }

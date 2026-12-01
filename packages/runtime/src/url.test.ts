@@ -112,7 +112,19 @@ describe("runUrlOp", () => {
       ok: true,
       state: "titles",
     });
-    expect(ok.goto).toHaveBeenCalledWith("http://x/titles", { settle: true });
+    // Already there on the first capture: no settle, so the tier stays fast.
+    expect(ok.goto).toHaveBeenCalledWith("http://x/titles", { settle: false });
+
+    // Still loading on the first capture: settle once, then it is there.
+    const loading = substrate(view("http://x/titles", [node({ role: "progressbar" })]));
+    const settle = vi.fn(async () =>
+      view("http://x/titles", [node({ role: "heading", name: "Titles" })]),
+    );
+    const slow = { ...loading.substrate, settle } as unknown as Substrate;
+    expect(await runUrlOp({ map, op: titles, params: {}, substrate: slow })).toMatchObject({
+      ok: true,
+    });
+    expect(settle).toHaveBeenCalledTimes(1);
 
     // Redirected to sign-in: the navigation worked, the op did not.
     const signedOut = substrate(
@@ -121,6 +133,13 @@ describe("runUrlOp", () => {
     const failed = await runUrlOp({ map, op: titles, params: {}, substrate: signedOut.substrate });
     expect(failed).toMatchObject({ ok: false, code: "op_broken" });
     expect(failed.ok ? "" : failed.message).toContain("should land on titles");
+
+    // An unknown page at the requested path is a map that has not caught up
+    // (a repair after drift), not a broken op.
+    const moved = substrate(view("http://x/titles", [node({ role: "heading", name: "Library" })]));
+    expect(
+      await runUrlOp({ map, op: titles, params: {}, substrate: moved.substrate }),
+    ).toMatchObject({ ok: true });
   });
 
   it("refuses a write op", async () => {

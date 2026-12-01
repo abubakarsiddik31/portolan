@@ -17,6 +17,7 @@ const MAP: SiteMap = {
   states: [
     { id: "home", marks: [{ role: "heading", name: "Home" }] },
     { id: "cart", marks: [{ role: "heading", name: "Cart" }] },
+    { id: "item", url: "/item/:id", marks: [{ role: "heading", name: "Widget" }] },
   ],
   ops: [],
   entities: {},
@@ -100,7 +101,8 @@ describe("runtimeExecutor", () => {
   it("runs a url read and reports the tier", async () => {
     const audits: unknown[] = [];
     const result = await runtimeExecutor()({
-      ...input(op({}), substrate({ afterGoto: WIDGET })),
+      // The route opens an item page, so the op lands on "item".
+      ...input(op({ to: ["item"] }), substrate({ afterGoto: WIDGET })),
       audit: (info) => audits.push(info),
     });
 

@@ -6,7 +6,7 @@
 
 Features that reported success without proving it now check what they claim:
 
-- A `url` op no longer verifies just because the navigation worked. Discovery gives each state marks (its main heading, or a named landmark, kept only when every visit shows it), and a `url` op whose target state has marks waits for the page to settle and fails unless it lands there. A redirect to sign-in or an error page is caught. States in maps published before this keep no marks and behave as before.
+- A `url` op with no postcondition (a discovered link) no longer verifies just because the navigation worked. Discovery gives each state marks (its main heading, or a named landmark; a URL template such as `/titles/:id` only once two visits agree), and such an op whose target state has marks must land there: a redirect away from the requested path, such as to sign-in, or another known state fails it. The first capture is checked at once and the page is settled only on a miss, so the `url` tier keeps its latency. Ops with their own postconditions, and states with no marks (as in maps published before this), behave as before.
 - A page that looks like an error or not-found page contributes no ops; the crawl records a task saying so.
 - Ops compiled from `map record --gaps` runs start in the state of the page they were recorded on. They used to start in `root` and fail with "needs root, found ...".
 - A capability added by hand (`source: manual` or `code`) with status `missing` becomes `mapped` once a verified op covers it. An exclusion is kept.

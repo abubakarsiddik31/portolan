@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { estimateTokens, rankAffordances, renderAffordances } from "./affordances.js";
+import {
+  estimateTokens,
+  pageContent,
+  rankAffordances,
+  renderAffordances,
+  renderPageContent,
+} from "./affordances.js";
 import type { Bounds, SemanticNode } from "./engine.js";
 import { buildRefMap } from "./refs.js";
 
@@ -19,6 +25,7 @@ function node(
     visible: partial.visible ?? true,
     properties: partial.properties ?? {},
     childIds: partial.childIds ?? [],
+    ...(partial.icon !== undefined ? { icon: partial.icon } : {}),
     ...(partial.backendNodeId !== undefined ? { backendNodeId: partial.backendNodeId } : {}),
     ...(partial.bounds !== undefined ? { bounds: partial.bounds } : {}),
   };
@@ -185,5 +192,65 @@ describe("refs in affordances", () => {
 
     const rendered = renderAffordances(affordances);
     expect(rendered.text).toMatch(/^e[0-9a-z]+ button "Go"/);
+  });
+});
+
+describe("icon-only controls", () => {
+  it("shows the icon instead of (unnamed), with ordinals per icon", () => {
+    const nodes = [
+      node({ nodeId: "1", role: "button", backendNodeId: 1, bounds: rect() }),
+      node({ nodeId: "2", role: "button", icon: "trash", backendNodeId: 2, bounds: rect() }),
+      node({ nodeId: "3", role: "button", icon: "trash", backendNodeId: 3, bounds: rect() }),
+    ];
+    const ranked = rankAffordances(nodes);
+    const text = renderAffordances(ranked.affordances).text;
+
+    expect(text).toContain("button [icon: trash]");
+    expect(text).toContain("button [icon: trash] #2");
+    expect(text).toContain("button (unnamed)");
+    expect(ranked.affordances.find((a) => a.icon === "trash")?.name).toBe("");
+  });
+});
+
+describe("page content", () => {
+  const big = { x: 0, y: 0, width: 200, height: 120 };
+
+  it("names images with text and counts the rest and canvases", () => {
+    const content = pageContent({
+      nodes: [
+        node({ nodeId: "1", role: "image", name: "Revenue by month", bounds: big }),
+        node({ nodeId: "2", role: "image", bounds: big }),
+        node({ nodeId: "3", role: "image", bounds: rect() }),
+        node({ nodeId: "5", role: "image", name: "Avatar", bounds: rect() }),
+        node({ nodeId: "4", role: "image", name: "hidden", visible: false, bounds: big }),
+      ],
+      canvas: 2,
+      svg: 3,
+    });
+
+    // A small unlabeled image is an icon; a small named one (an avatar) still counts.
+    expect(content).toEqual({
+      images: ["Revenue by month", "Avatar"],
+      unlabeled_images: 1,
+      canvas: 2,
+      svg: 3,
+    });
+    expect(renderPageContent(content)).toBe(
+      'images: "Revenue by month", "Avatar"; 1 without text, 2 canvas, 3 svg drawings - call screenshot to see them',
+    );
+  });
+
+  it("says nothing on a page with no images", () => {
+    expect(renderPageContent(pageContent({ nodes: [] }))).toBeUndefined();
+  });
+
+  it("drops names before counts to fit a budget", () => {
+    const content = {
+      images: ["A long chart title", "Another chart"],
+      unlabeled_images: 0,
+      canvas: 0,
+      svg: 0,
+    };
+    expect(renderPageContent(content, 40)).toBe("images: 2 more named");
   });
 });

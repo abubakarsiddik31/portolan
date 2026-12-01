@@ -21,10 +21,15 @@ export const CAPABILITIES_FILE = "capabilities.json";
  * suggested question ending in "?" are ordinary controls and are not listed.
  */
 export const DEFAULT_RULES: PolicyRule[] = [
-  { category: "session", label: "\\b(sign out|log ?out|logout)\\b", reason: "ends the session" },
+  {
+    category: "session",
+    // `[icon: power]` is how discovery names an icon-only control.
+    label: "\\b(sign out|log ?out|logout)\\b|^\\[icon: .*\\b(power|sign ?out)\\b",
+    reason: "ends the session",
+  },
   {
     category: "destructive",
-    label: "\\b(delete|remove|destroy|revoke)\\b",
+    label: "\\b(delete|remove|destroy|revoke)\\b|^\\[icon: .*\\b(trash|bin|eraser)\\b",
     reason: "removes data",
   },
   {
@@ -37,7 +42,11 @@ export const DEFAULT_RULES: PolicyRule[] = [
     label: "\\btoggle (sidebar|menu|navigation)\\b",
     reason: "page chrome",
   },
-  { category: "layout", label: "^(menu|close|dismiss)$", reason: "page chrome" },
+  {
+    category: "layout",
+    label: "^(menu|close|dismiss)$|^\\[icon: (menu|close|x|dismiss|hamburger)\\]$",
+    reason: "page chrome",
+  },
   { category: "layout", label: "^\\d+$", reason: "a page or row number" },
   { category: "layout", label: "^(USD|BDT|EUR|GBP|CAD|AUD)$", reason: "a currency label" },
 ];

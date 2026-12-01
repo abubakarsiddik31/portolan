@@ -56,7 +56,7 @@ export const MAP_SCHEMA = {
         { type: "object", properties: { label: {} }, required: ["label"] },
         { type: "object", properties: { test_id: {} }, required: ["test_id"] },
       ],
-      dependentRequired: { name: ["role"], name_re: ["role"] },
+      dependentRequired: { name: ["role"], name_re: ["role"], icon: ["role"] },
       not: {
         type: "object",
         properties: { name: {}, name_re: {} },
@@ -67,6 +67,7 @@ export const MAP_SCHEMA = {
         label: { type: "string", minLength: 1 },
         name: { type: "string", minLength: 1 },
         name_re: { type: "string", minLength: 1 },
+        icon: { type: "string", minLength: 1, maxLength: 40 },
         ctx: { type: "string", minLength: 1 },
         ordinal: { type: "integer", minimum: 0 },
         test_id: { type: "string", minLength: 1 },

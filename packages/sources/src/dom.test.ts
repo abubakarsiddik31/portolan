@@ -403,6 +403,56 @@ describe("discoverDom entry points, routes and exploration", () => {
   });
 });
 
+describe("icon-only controls", () => {
+  it("records them by icon, with an icon locator, and never explores them", async () => {
+    const children = [
+      node({ nodeId: "gear", role: "link", icon: "settings", attributes: { href: "/settings" } }),
+      node({ nodeId: "bin", role: "button", icon: "trash" }),
+      node({ nodeId: "blank", role: "button" }),
+    ];
+    const clicked: string[] = [];
+    const substrate = {
+      goto: async (url: string) => {
+        const path = new URL(url).pathname;
+        const snapshot = page(`http://app.test${path}`, [
+          node({
+            nodeId: "root",
+            role: "RootWebArea",
+            name: path,
+            childIds: path === "/" ? children.map((child) => child.nodeId) : [],
+          }),
+          ...(path === "/" ? children : []),
+        ]);
+        return {
+          snapshot,
+          refs: {
+            byNode: new Map(snapshot.nodes.map((n) => [n.nodeId, { ref: `r_${n.nodeId}` }])),
+          },
+        };
+      },
+      act: async (request: { ref: string }) => {
+        clicked.push(request.ref);
+        return { ok: true, url: "http://app.test/" };
+      },
+    } as unknown as Substrate;
+
+    const result = await discoverDom({
+      site: "app",
+      url: "http://app.test/",
+      substrate,
+      explore: { safe: () => true },
+    });
+
+    expect(clicked).toEqual([]);
+    expect(result.surface.map((action) => `${action.kind} ${action.name}`)).toEqual([
+      "link [icon: settings]",
+      "button [icon: trash]",
+    ]);
+    const open = result.proposals.find((proposal) => proposal.trigger?.name === "[icon: settings]");
+    expect(open?.op.summary).toBe("Open [icon: settings].");
+  });
+});
+
 describe("prefixed ids", () => {
   it("turns /p/p_101 and /p/p_102 into one state", async () => {
     const shell = (path: string, links: string[]): Snapshot =>

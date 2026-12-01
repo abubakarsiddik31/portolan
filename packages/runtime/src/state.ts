@@ -65,7 +65,8 @@ export type MatchOptions = {
  * Resolve a map locator against a semantic snapshot.
  *
  * `test_id` matches the author's hook, `label` matches a form control by its
- * accessible name, and `role` matches with optional `name` / `name_re`.
+ * accessible name, and `role` matches with optional `name` / `name_re`, or
+ * `icon` for a control with no name.
  * `ctx` and `attr` are extraction hints, not identity, so they are ignored.
  */
 export function matchingNodes(
@@ -87,6 +88,10 @@ export function matchingNodes(
     }
 
     if (locator.role === undefined || node.role !== locator.role) return false;
+    // An icon names a control only while the page gives it no name of its own.
+    if (locator.icon !== undefined && (node.name.length > 0 || node.icon !== locator.icon)) {
+      return false;
+    }
     if (locator.name !== undefined && node.name !== locator.name) return false;
     if (locator.name_re !== undefined && !new RegExp(locator.name_re).test(node.name)) {
       return false;

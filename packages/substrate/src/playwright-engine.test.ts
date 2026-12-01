@@ -25,6 +25,30 @@ const PAGE = `<!doctype html>
 </body>
 </html>`;
 
+/** Icon-only controls, images and a canvas, as a real app ships them. */
+const VISUAL = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Visual</title></head>
+<body>
+  <h1>Dashboard</h1>
+  <button><svg class="lucide lucide-trash-2" aria-hidden="true"><path d="M0 0h1"/></svg></button>
+  <button><i class="fa fa-solid fa-fw fa-pencil" aria-hidden="true"></i></button>
+  <button><svg aria-hidden="true"><use href="/sprite.svg#icon-settings"></use></svg></button>
+  <button><span class="material-icons" aria-hidden="true">more_vert</span></button>
+  <a href="/home"><img src="/static/home.3f2a9c1b.svg" alt="" width="24" height="24"></a>
+  <button><svg><title>Close</title></svg></button>
+  <button aria-label="Save">S</button>
+  <img src="/chart.png" alt="Revenue by month" width="200" height="120">
+  <canvas width="200" height="120"></canvas>
+  <canvas width="200" height="120" style="display: none"></canvas>
+  <div role="img" aria-hidden="true"></div>
+  <svg class="MuiChartsSvgLayer-root" aria-hidden="true" width="400" height="200"><g><rect width="10" height="10"/></g></svg>
+  <svg role="application" class="recharts-surface" width="400" height="200"><rect width="10" height="10"/></svg>
+  <svg role="img" aria-label="Sales" width="400" height="200"></svg>
+  <svg width="16" height="16"><path d="M0 0h1"/></svg>
+</body>
+</html>`;
+
 const CHROME = findChrome();
 
 /**
@@ -67,6 +91,11 @@ describe.skipIf(!ENABLED)("playwright engine", () => {
       if (request.url === "/") {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
         response.end(PAGE);
+        return;
+      }
+      if (request.url === "/visual") {
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        response.end(VISUAL);
         return;
       }
       response.writeHead(404).end();
@@ -118,6 +147,32 @@ describe.skipIf(!ENABLED)("playwright engine", () => {
 
     const search = snapshot.nodes.find((node) => node.role === "textbox" && node.name === "Search");
     expect(search?.test_id).toBe("search-input");
+  });
+
+  it("names icon-only controls from their icons and counts visible canvases", async () => {
+    await current().navigate(`${baseUrl}visual`);
+    const snapshot = await current().snapshot();
+    const controls = snapshot.nodes
+      .filter((node) => (node.role === "button" || node.role === "link") && node.visible)
+      .map((node) => `${node.role}|${node.name}|${node.icon ?? ""}`);
+
+    expect(controls).toEqual([
+      "button||trash",
+      "button||pencil",
+      "button||settings",
+      "button||more vert",
+      "link||home",
+      // Chrome names these itself; no icon guess is added.
+      "button|Close|",
+      "button|Save|",
+    ]);
+    expect(snapshot.canvas).toBe(1);
+    // The two chart svgs; not the labeled one (it is an image), the small one,
+    // or the icons inside buttons.
+    expect(snapshot.svg).toBe(2);
+
+    const png = await current().screenshot();
+    expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
   });
 
   it("merges layout and visibility into the snapshot", async () => {

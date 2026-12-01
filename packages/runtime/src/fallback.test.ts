@@ -7,7 +7,7 @@ describe("FallbackScopes", () => {
     const scopes = new FallbackScopes();
     const scope = scopes.begin({ sid: "s1", intent: "finish checkout" });
 
-    expect(scope.allowed).toEqual(["view", "act", "read"]);
+    expect(scope.allowed).toEqual(["view", "act", "read", "screenshot"]);
     expect(scope.effect).toBe("write");
     expect(scopes.active("s1")?.id).toBe(scope.id);
   });

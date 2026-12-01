@@ -136,6 +136,7 @@ describe("mcp surface", () => {
       "view",
       "act",
       "read",
+      "screenshot",
       "fallback_done",
     ]);
   });
@@ -458,6 +459,75 @@ describe("mcp surface", () => {
     expect(view.affordances?.[0]?.name).toBe("Search products");
   });
 
+  it("shows icon-only controls and images, and takes a screenshot without keeping it", async () => {
+    const trash: SemanticNode = {
+      ...SEARCH,
+      nodeId: "trash",
+      backendNodeId: 9,
+      role: "button",
+      name: "",
+      icon: "trash",
+    };
+    const chart: SemanticNode = {
+      ...SEARCH,
+      nodeId: "chart",
+      backendNodeId: 10,
+      role: "image",
+      name: "Revenue by month",
+      bounds: { x: 0, y: 0, width: 300, height: 200 },
+    };
+    const nodes = [SEARCH, trash, chart];
+    const snapshot = { doc: 1, v: 0, url: "http://127.0.0.1:4100/", title: "", nodes, canvas: 1 };
+    const refs = buildRefMap(nodes, 1);
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const visual: FallbackSubstrate = {
+      ...fakeSubstrate(),
+      view: async () => ({ snapshot, refs }),
+      state: () => ({ snapshot, refs }),
+      screenshot: async () => png,
+    };
+    const extra = await connect({ substrateFactory: async () => visual });
+
+    try {
+      await extra.client.callTool({ name: "open_site", arguments: { site: "store" } });
+      const begun = JSON.parse(
+        textOf(
+          await extra.client.callTool({
+            name: "fallback_begin",
+            arguments: { intent: "look", effect: "read" },
+          }),
+        ),
+      ) as { scope_id: string };
+
+      const view = textOf(await extra.client.callTool({ name: "view", arguments: {} }));
+      expect(view).toContain("button [icon: trash]");
+      expect(view).toContain('images: "Revenue by month"; 1 canvas - call screenshot to see them');
+
+      const shot = (await extra.client.callTool({ name: "screenshot", arguments: {} })) as {
+        content: Array<{ type: string; data?: string; mimeType?: string }>;
+      };
+      expect(shot.content[0]).toEqual({
+        type: "image",
+        data: Buffer.from(png).toString("base64"),
+        mimeType: "image/png",
+      });
+
+      const done = JSON.parse(
+        textOf(
+          await extra.client.callTool({
+            name: "fallback_done",
+            arguments: { scope_id: begun.scope_id },
+          }),
+        ),
+      ) as { entries: Array<Record<string, unknown>> };
+      expect(done.entries.map((entry) => entry.kind)).toEqual(["view", "screenshot"]);
+      expect(JSON.stringify(done.entries)).not.toContain(Buffer.from(png).toString("base64"));
+    } finally {
+      await extra.client.close();
+      await extra.server.close();
+    }
+  });
+
   it("opens a scope and exposes view, act, read, and done", async () => {
     await call("open_site", { site: "store" });
 
@@ -466,7 +536,7 @@ describe("mcp surface", () => {
       allowed: string[];
       effect: string;
     };
-    expect(scope.allowed).toEqual(["view", "act", "read"]);
+    expect(scope.allowed).toEqual(["view", "act", "read", "screenshot"]);
     expect(scope.effect).toBe("write");
 
     const view = (await call("view", { format: "both" })) as {

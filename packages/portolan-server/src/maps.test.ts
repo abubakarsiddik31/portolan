@@ -57,9 +57,32 @@ describe("map store", () => {
       observed: ["DELETE /api/keys/{id} -> 204"],
     };
 
-    expect(renderMap(map)).toContain(
-      'where: API keys > region "Danger zone" | on: ci-prod | effects: DELETE /api/keys/{id} -> 204',
+    const text = renderMap(map);
+    // The page line carries the heading, so the op line does not repeat it.
+    expect(text).toContain(`page ${op.from[0]}`);
+    expect(text).toContain('"API keys"');
+    expect(text).toContain(
+      'where: region "Danger zone" | on: ci-prod | effects: DELETE /api/keys/{id} -> 204',
     );
     expect(describeContext(undefined)).toBeUndefined();
+  });
+
+  it("groups ops under the page they start on, with its url", () => {
+    const map = maps.get("store");
+    if (map === undefined) throw new Error("the store map is missing");
+
+    const text = renderMap(map);
+    const lines = text.split("\n");
+    for (const state of map.states) {
+      const ops = map.ops.filter((op) => op.from[0] === state.id);
+      if (ops.length === 0) continue;
+      const at = lines.findIndex((line) => line.startsWith(`page ${state.id}`));
+      expect(at).toBeGreaterThan(0);
+      if (state.url !== undefined) expect(lines[at]).toContain(state.url);
+    }
+    // Every op is listed exactly once.
+    for (const op of map.ops) {
+      expect(lines.filter((line) => line.startsWith(`  ${op.name}(`))).toHaveLength(1);
+    }
   });
 });

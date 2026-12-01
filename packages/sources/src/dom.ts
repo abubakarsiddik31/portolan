@@ -8,7 +8,12 @@ import type {
   UiStep,
 } from "@abubakarsiddiik/protocol";
 import { isIdLike, templateName } from "@abubakarsiddiik/protocol";
-import type { SemanticNode, Snapshot, Substrate } from "@abubakarsiddiik/substrate";
+import {
+  controlLabel,
+  type SemanticNode,
+  type Snapshot,
+  type Substrate,
+} from "@abubakarsiddiik/substrate";
 
 import { slug, uniqueName } from "./draft.js";
 import { type ApiCall, clusterEndpoints, type Endpoint } from "./endpoints.js";
@@ -185,7 +190,9 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
 
     for (const node of snapshot.nodes) {
       if (proposals.length >= maxOps) break;
-      if (node.role !== "link" || !node.visible || node.name.length === 0) continue;
+      // An icon-only link is named by its icon: `[icon: settings]`.
+      const label = controlLabel(node);
+      if (node.role !== "link" || !node.visible || label.length === 0) continue;
 
       const href = linkHref(node);
       if (href === undefined) continue;
@@ -201,7 +208,7 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
       if (!/^https?:$/.test(target.protocol)) continue;
       if (sameOrigin && target.origin !== start.origin) continue;
       if (DESTRUCTIVE.test(target.pathname)) {
-        recordSurface({ page: from.id, kind: "link", name: node.name, href: target.pathname });
+        recordSurface({ page: from.id, kind: "link", name: label, href: target.pathname });
         continue;
       }
       if (pageKey(target.toString()) === pageKey(snapshot.url)) continue;
@@ -210,7 +217,7 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
       recordSurface({
         page: from.id,
         kind: "link",
-        name: node.name,
+        name: label,
         target: to.id,
         href: target.pathname,
       });
@@ -234,13 +241,13 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
           required: paramsRequired,
           from: from.id,
           to: to.id,
-          summary: clampSummary(`Open ${node.name}.`),
+          summary: clampSummary(`Open ${label}.`),
           context: contextOf(node, index, snapshot),
         }),
         source: "dom",
-        provenance: `link "${node.name}" on ${current.pathname}`,
+        provenance: `link "${label}" on ${current.pathname}`,
         confidence: "high",
-        trigger: { kind: "link", name: node.name, page: from.id },
+        trigger: { kind: "link", name: label, page: from.id },
         sample_params: Object.keys(route.values).length > 0 ? [route.values] : [{}],
       });
 
@@ -285,15 +292,17 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
       for (const child of descendantNodes(form, index)) insideForms.add(child.nodeId);
     }
     for (const node of snapshot.nodes) {
-      if (node.role !== "button" || !node.visible || node.name.length === 0) continue;
+      const label = controlLabel(node);
+      if (node.role !== "button" || !node.visible || label.length === 0) continue;
       if (insideForms.has(node.nodeId)) continue;
-      const templated = templateName(node.name);
+      // An icon label is not page text, so it is never templated.
+      const templated = node.name.length > 0 ? templateName(node.name) : label;
       const landmark = landmarkOf(node, index);
       recordSurface({
         page: from.id,
         kind: "button",
         name: templated,
-        ...(templated !== node.name ? { sample: node.name } : {}),
+        ...(node.name.length > 0 && templated !== node.name ? { sample: node.name } : {}),
         ...(landmark !== undefined ? { landmark } : {}),
         ...(isDisabled(node) ? { disabled: true } : {}),
         context: contextOf(node, index, snapshot),
@@ -305,6 +314,8 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
 
       for (const node of snapshot.nodes) {
         if (clicked >= (options.explore.maxClicks ?? 40)) break;
+        // An icon-only button is never explored: its name is a guess, so the
+        // policy rules that keep a crawl from clicking "Delete" cannot judge it.
         if (node.role !== "button" || !node.visible || node.name.length === 0) continue;
         if (insideForms.has(node.nodeId) || isDisabled(node)) continue;
         if (!options.explore.safe(node.name) || tried.has(node.name)) continue;
@@ -627,7 +638,11 @@ function locatorOf(node: SemanticNode, index: NodeIndex): Locator {
   if (node.test_id !== undefined) return { test_id: node.test_id };
   return {
     role: node.role,
-    ...(node.name.length > 0 ? { name: node.name } : {}),
+    ...(node.name.length > 0
+      ? { name: node.name }
+      : node.icon !== undefined
+        ? { icon: node.icon }
+        : {}),
     ordinal,
   };
 }
@@ -663,7 +678,8 @@ function indexNodes(nodes: SemanticNode[]): NodeIndex {
 
   for (const node of nodes) {
     if (!node.visible) continue;
-    const key = `${node.role}\u0000${node.name}`;
+    // Same grouping as refs and the runtime: an icon-only control counts among its icon.
+    const key = `${node.role}\u0000${controlLabel(node)}`;
     const ordinal = seen.get(key) ?? 0;
     ordinals.set(node.nodeId, ordinal);
     seen.set(key, ordinal + 1);
@@ -699,7 +715,7 @@ function contextOf(
   node: SemanticNode,
   index: NodeIndex,
   snapshot: Snapshot,
-  control = node.name,
+  control = controlLabel(node),
 ): OpContext {
   const context: OpContext = {};
   const page = pageHeading(snapshot);

@@ -1,4 +1,5 @@
 import type { SemanticNode } from "./engine.js";
+import { controlLabel } from "./icons.js";
 
 /**
  * A ref is a short, document-scoped handle for a node: `e` plus a base36
@@ -14,7 +15,9 @@ export type RefEntry = {
   backendNodeId: number;
   role: string;
   name: string;
-  /** Occurrence among nodes with the same role, name, and frame path. */
+  /** What the control's icon says it is, when it has no name. See `iconName`. */
+  icon?: string;
+  /** Occurrence among nodes with the same role, name (or icon), and frame path. */
   ordinal: number;
 };
 
@@ -56,7 +59,9 @@ export function buildRefMap(nodes: SemanticNode[], doc: number, options: RefOpti
   for (const node of nodes) {
     if (node.backendNodeId === undefined || node.ignored) continue;
 
-    const key = `${node.role}|${node.name}|${framePath}`;
+    // An icon-only control is counted among controls with the same icon, so
+    // the second trash button is `ordinal: 1` whatever unnamed buttons precede it.
+    const key = `${node.role}|${controlLabel(node)}|${framePath}`;
     const ordinal = ordinals.get(key) ?? 0;
     ordinals.set(key, ordinal + 1);
 
@@ -124,10 +129,13 @@ export function resolveRef(map: RefMap, ref: Ref): RefEntry | undefined {
 export function findReplacement(previous: RefEntry, current: RefMap): Ref | undefined {
   const entries = [...current.byRef.values()];
 
-  const exact = entries.find(
-    (entry) => entry.role === previous.role && entry.name === previous.name,
+  const exact = entries.filter(
+    (entry) =>
+      entry.role === previous.role && entry.name === previous.name && entry.icon === previous.icon,
   );
-  if (exact !== undefined) return exact.ref;
+  // Several unnamed controls (or several trash icons) are not one match.
+  if (previous.name.length === 0) return exact.length === 1 ? exact[0]?.ref : undefined;
+  if (exact[0] !== undefined) return exact[0].ref;
 
   const normalized = normalizeName(previous.name);
   const fuzzy = entries.find(
@@ -221,6 +229,7 @@ function toEntry(candidate: Candidate, ref: Ref, doc: number): RefEntry {
     backendNodeId: candidate.node.backendNodeId as number,
     role: candidate.node.role,
     name: candidate.node.name,
+    ...(candidate.node.icon !== undefined ? { icon: candidate.node.icon } : {}),
     ordinal: candidate.ordinal,
   };
 }

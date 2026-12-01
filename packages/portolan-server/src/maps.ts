@@ -111,17 +111,57 @@ export class MapStore {
   }
 }
 
-/** The compact text `open_site` returns. */
+/**
+ * The compact text `open_site` returns: the map's pages, each with the ops
+ * that start there. A page line is its state id, its URL, and the heading its
+ * ops were found under, so an agent can tell what `/dashboard` is before it
+ * picks an op on it.
+ */
 export function renderMap(map: SiteMap): string {
   const lines = [`${map.site} · map v${map.version}`];
+  const groups = new Map<string, OpDef[]>();
 
   for (const op of map.ops) {
-    lines.push(`  ${op.name}(${signature(op)})  ${op.summary}  [${op.effect}]`);
-    const where = describeContext(op.context);
-    if (where !== undefined) lines.push(`    ${where}`);
+    const from = op.from[0] ?? "";
+    const group = groups.get(from) ?? [];
+    group.push(op);
+    groups.set(from, group);
+  }
+
+  // Pages in map order, then any state the ops name that the map does not list.
+  const order = [
+    ...map.states.map((state) => state.id).filter((id) => groups.has(id)),
+    ...[...groups.keys()].filter((id) => !map.states.some((state) => state.id === id)),
+  ];
+
+  for (const id of order) {
+    const ops = groups.get(id) ?? [];
+    const state = map.states.find((candidate) => candidate.id === id);
+    const heading = ops.find((op) => op.context?.page !== undefined)?.context?.page;
+    lines.push(
+      [`page ${id}`, state?.url, heading !== undefined ? JSON.stringify(heading) : undefined]
+        .filter((part) => part !== undefined && part.length > 0)
+        .join("  "),
+    );
+
+    for (const op of ops) {
+      lines.push(`  ${op.name}(${signature(op)})  ${op.summary}  [${op.effect}]`);
+      // The page line already says where; repeat it only when this op differs.
+      const context =
+        op.context?.page === heading && op.context !== undefined
+          ? withoutPage(op.context)
+          : op.context;
+      const where = describeContext(context);
+      if (where !== undefined) lines.push(`    ${where}`);
+    }
   }
 
   return lines.join("\n");
+}
+
+function withoutPage(context: OpContext): OpContext {
+  const { page: _page, ...rest } = context;
+  return rest;
 }
 
 function signature(op: OpDef): string {

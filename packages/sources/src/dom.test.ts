@@ -485,6 +485,33 @@ describe("state marks", () => {
     expect(result.states.find((state) => state.url === "/titles/:id")?.marks).toEqual([]);
   });
 
+  it("does not mark a record page from a single visit", async () => {
+    const result = await crawl({
+      "/titles": pageWith("/titles", "Titles", ["/titles/1"]),
+      "/titles/1": pageWith("/titles/1", "Title 1"),
+    });
+    expect(result.states.find((state) => state.url === "/titles/:id")?.marks).toEqual([]);
+  });
+
+  it("drops a link op whose target only rendered as an error page", async () => {
+    const result = await crawl({
+      "/titles": pageWith("/titles", "Titles", ["/old"]),
+      "/old": pageWith("/old", "404 - Page not found"),
+    });
+    expect(result.proposals.map((proposal) => proposal.op.name)).not.toContain("open_old");
+    expect(result.tasks.map((task) => task.message).join("\n")).toContain(
+      "rendered as an error page",
+    );
+  });
+
+  it("does not take a heading that only mentions an error code for an error page", async () => {
+    const result = await crawl({
+      "/titles": pageWith("/titles", "Order #404", ["/titles/9"]),
+      "/titles/9": pageWith("/titles/9", "Order 9"),
+    });
+    expect(result.tasks.some((task) => task.message.includes("error page"))).toBe(false);
+  });
+
   it("maps nothing from an error page and says why", async () => {
     const result = await crawl({
       "/titles": pageWith("/titles", "Page not found", ["/"]),

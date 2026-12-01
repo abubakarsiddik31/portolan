@@ -142,6 +142,45 @@ describe("clients check", () => {
     ).toBe("ok");
   });
 
+  it("does not count another tool's server that has a portolan folder in its args", () => {
+    const fs = {
+      mcpServers: {
+        files: {
+          command: "npx",
+          args: ["@modelcontextprotocol/server-filesystem", "/Users/ada/portolan"],
+        },
+      },
+    };
+    expect(status(doctor({ files: { [CLAUDE]: JSON.stringify(fs) } }), "clients")).toBe("warn");
+  });
+
+  it("reads VS Code's mcp.json with comments and trailing commas", () => {
+    const vscode = join(HOME, "Library/Application Support/Code/User/mcp.json");
+    const jsonc = `{
+      // my servers
+      "servers": {
+        "maps": { "command": "portolan", "args": ["mcp"], },
+      },
+    }`;
+    expect(status(doctor({ files: { [vscode]: jsonc } }), "clients")).toBe("ok");
+  });
+
+  it("finds the project's config from a subfolder", () => {
+    const project = { mcpServers: { maps: { command: "portolan", args: ["mcp"] } } };
+    const report = runDoctor({
+      env: {},
+      platform: "darwin",
+      cwd: join(CWD, "packages/web"),
+      home: HOME,
+      nodeVersion: "v22.12.0",
+      findChrome: () => "/chrome",
+      chromeVersion: () => "Chrome",
+      exists: (path) => path === join(CWD, ".mcp.json"),
+      readFile: () => JSON.stringify(project),
+    });
+    expect(status(report, "clients")).toBe("ok");
+  });
+
   it("reads a Codex TOML server table", () => {
     const codex = join(HOME, ".codex/config.toml");
     const toml = '[mcp_servers.portolan]\ncommand = "portolan"\nargs = ["mcp"]\n';

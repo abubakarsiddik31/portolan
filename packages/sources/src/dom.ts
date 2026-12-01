@@ -118,8 +118,10 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
   const tasks: DraftTask[] = [];
   const visited: string[] = [];
   const empty: NonNullable<DomDiscovery["empty"]> = [];
-  /** States that have had a page visit, so later visits narrow their marks. */
-  const marked = new Set<string>();
+  /** Marks proposed per state, and how many visits agreed on them. */
+  const marked = new Map<string, { marks: StateDef["marks"]; visits: number }>();
+  /** URL patterns that rendered as an error page. */
+  const errorPatterns = new Set<string>();
   const pages = new Set<string>();
   const surface: SurfaceAction[] = [];
   const apiCalls: ApiCall[] = [];
@@ -183,6 +185,9 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
     // those links publishes ops that prove nothing (#197's open_home).
     const failure = errorPage(snapshot);
     if (failure !== undefined) {
+      // Its own API calls belong to no state; drained so the next page does not inherit them.
+      await options.substrate.drainApiCalls?.();
+      errorPatterns.add(pathPattern(current.pathname));
       tasks.push({
         id: `task_${tasks.length + 1}`,
         kind: "resolve_route",
@@ -345,6 +350,25 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
     queue.map((item) => pageKey(item.url)).filter((key) => !seenPages.has(key)),
   ).size;
   const limit = visited.length >= maxPages ? "max-pages" : "max-ops";
+
+  // A link to a page that only ever rendered as an error page proves nothing;
+  // its target state has no marks, so the op would pass on the error page.
+  for (const state of [...states.values()]) {
+    if (pages.has(state.id) || state.url === undefined || !errorPatterns.has(state.url)) continue;
+    states.delete(state.id);
+    for (let index = proposals.length - 1; index >= 0; index -= 1) {
+      const proposal = proposals[index];
+      if (proposal?.op.to.includes(state.id) !== true) continue;
+      proposals.splice(index, 1);
+      tasks.push({
+        id: `task_${tasks.length + 1}`,
+        kind: "resolve_route",
+        source: "dom",
+        op: proposal.op.name,
+        message: `${proposal.op.name} leads to ${state.url}, which rendered as an error page; it was not mapped`,
+      });
+    }
+  }
 
   const known = new Set([...states.values()].map((state) => routeShape(state.url ?? "")));
   const unreached = (options.routes ?? []).filter((route) => !known.has(routeShape(route)));
@@ -729,43 +753,61 @@ function landmarkOf(node: SemanticNode, index: NodeIndex): string | undefined {
 
 /**
  * What proves a page is this state: its main heading, or failing that a named
- * landmark. The first visit proposes them; every later visit of the same state
- * (another `/titles/:id`) keeps only the marks it also shows, so a heading that
- * names the record ("Title 4") is dropped rather than baked into the state.
+ * landmark. Every later visit of the same state keeps only the marks it also
+ * shows, so a heading that names the record ("Title 4") is dropped. A URL
+ * template with parameters (`/titles/:id`) gets marks only once two visits
+ * agree: one visit cannot tell the page's heading from the record's name.
  */
-function markState(state: StateDef, snapshot: Snapshot, marked: Set<string>): void {
+function markState(
+  state: StateDef,
+  snapshot: Snapshot,
+  marked: Map<string, { marks: StateDef["marks"]; visits: number }>,
+): void {
   const shown = (role: string, name: string) =>
     snapshot.nodes.some((node) => node.visible && node.role === role && node.name === name);
 
-  if (marked.has(state.id)) {
-    state.marks = state.marks.filter(
-      (mark) => mark.role !== undefined && mark.name !== undefined && shown(mark.role, mark.name),
-    );
-    return;
-  }
-  marked.add(state.id);
+  const seen = marked.get(state.id);
+  const marks =
+    seen === undefined
+      ? pageMarks(snapshot)
+      : seen.marks.filter(
+          (mark) =>
+            mark.role !== undefined && mark.name !== undefined && shown(mark.role, mark.name),
+        );
+  const visits = (seen?.visits ?? 0) + 1;
+  marked.set(state.id, { marks, visits });
 
+  const parameterized = state.url?.includes(":") === true;
+  state.marks = parameterized && visits < 2 ? [] : marks;
+}
+
+function pageMarks(snapshot: Snapshot): StateDef["marks"] {
   const headings = snapshot.nodes.filter(
     (node) => node.visible && node.role === "heading" && node.name.trim().length > 0,
   );
   const top = headings.find((node) => node.properties.level === 1) ?? headings[0];
-  if (top !== undefined) {
-    state.marks = [{ role: "heading", name: top.name }];
-    return;
-  }
+  if (top !== undefined) return [{ role: "heading", name: top.name }];
   const landmark = snapshot.nodes.find(
     (node) => node.visible && LANDMARKS.has(node.role) && node.name.trim().length > 0,
   );
-  if (landmark !== undefined) state.marks = [{ role: landmark.role, name: landmark.name }];
+  return landmark === undefined ? [] : [{ role: landmark.role, name: landmark.name }];
 }
 
+/** A heading that is an error message as a whole, not one that mentions a code. */
 const ERROR_HEADING =
-  /\b(404|not found|page not found|page (?:does not|doesn't) exist|something went wrong|an error occurred|access denied|forbidden)\b/i;
+  /^\s*(?:(?:error\s*)?(?:400|401|403|404|410|500|502|503)\b\s*[-:|.\u2013\u2014]?\s*)?(?:page not found|not found|something went wrong|an error (?:has )?occurred|access denied|forbidden|unauthori[sz]ed|(?:this )?page (?:does not|doesn't|could not be found|cannot be found)(?: exist)?|oops\b.*)?[.!]*\s*$/i;
 
-/** The heading or title of a page that is an error page, or undefined. */
+/** The main heading of a page that is an error page, or undefined. */
 function errorPage(snapshot: Snapshot): string | undefined {
-  const heading = pageHeading(snapshot);
-  return heading !== undefined && ERROR_HEADING.test(heading) ? heading : undefined;
+  const headings = snapshot.nodes.filter(
+    (node) => node.visible && node.role === "heading" && node.name.trim().length > 0,
+  );
+  const top = headings.find((node) => node.properties.level === 1) ?? headings[0];
+  const text = top?.name.replace(/\s+/g, " ").trim();
+  // An empty match ("") is not an error page; the pattern makes every part optional.
+  return text !== undefined && /[a-z0-9]/i.test(text) && ERROR_HEADING.test(text)
+    ? text
+    : undefined;
 }
 
 function stateFor(url: string, states: Map<string, StateDef>): StateDef {

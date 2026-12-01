@@ -185,6 +185,7 @@ describe("map capability", () => {
         states: [
           { id: "titles", url: "/titles" },
           { id: "title", url: "/titles/:id" },
+          { id: "title_new", url: "/titles/new" },
         ],
       }),
     );
@@ -216,7 +217,18 @@ describe("map capability", () => {
 
     const unknown = await add("/nowhere");
     expect(unknown.code).toBe(1);
-    expect(unknown.text).toContain("titles, title");
+    expect(unknown.text).toContain("titles, title, title_new");
+
+    // A state id the crawl never produced is what a hand-added capability is for.
+    expect((await add("admin_reports")).code).toBe(0);
+    // The literal route wins over the template listed before it.
+    expect((await add("/titles/new")).code).toBe(0);
+    const pages = (
+      JSON.parse(readFileSync(join(dir, "demo", "capabilities.json"), "utf8")) as {
+        capabilities: Array<{ page: string }>;
+      }
+    ).capabilities.map((item) => item.page);
+    expect(pages).toContain("title_new");
   });
 
   it("refuses a hand-added link and points at the crawl", async () => {

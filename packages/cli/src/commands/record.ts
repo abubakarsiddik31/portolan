@@ -263,7 +263,9 @@ async function recordOne(
       // The compiler takes an op's from and to states from these. Without
       // them every recorded op started on "root" and failed its precondition.
       before_state: stateIdOf(page, states),
-      after_state: stateAt(result.url, states) ?? stateIdOf(page, states),
+      // A click that left for a page no state covers has no known after state;
+      // saying it stayed would compile an op that claims to=from.
+      ...afterState(result.url, view.snapshot.url, page, states),
     };
     const trace: Trace = {
       scope_id: randomUUID(),
@@ -343,24 +345,31 @@ function knownStates(mapDir: string, input: RecordGapsInput): StateKnowledge {
 
 /** The concrete URL of a state: its template filled from a param set seen for it. */
 /**
- * The state id a `--page` names: the id itself, or the state a path such as
- * "/titles" belongs to. A path no state has, or an unknown id once states are
- * known, is refused with the ids to use.
+ * The state id a `--page` names: an id as given (a page the crawl cannot see
+ * is exactly what a hand-added capability is for), or the state a path such
+ * as "/titles" belongs to. A path no state has is refused with the ids.
  */
 export function resolvePage(mapsDir: string, site: string, page: string): string {
+  if (!page.startsWith("/")) return page;
   const states = knownStates(join(mapsDir, site), { mapsDir, site } as RecordGapsInput);
+  const id = stateAt(page, states);
+  if (id !== undefined) return id;
   const ids = [...states.urls.keys()];
-  if (page.startsWith("/")) {
-    const id = stateAt(page, states);
-    if (id !== undefined) return id;
-    throw new Error(
-      `no state has the path "${page}"; --page takes a state id${ids.length > 0 ? `: ${ids.join(", ")}` : " (run map build first)"}`,
-    );
-  }
-  if (ids.length > 0 && !states.urls.has(page)) {
-    throw new Error(`no state "${page}"; --page takes a state id: ${ids.join(", ")}`);
-  }
-  return page;
+  throw new Error(
+    `no state has the path "${page}"; --page takes a state id${ids.length > 0 ? `: ${ids.join(", ")}` : " (run map build first)"}`,
+  );
+}
+
+function afterState(
+  landed: string,
+  started: string,
+  page: string,
+  states: StateKnowledge,
+): { after_state?: string } {
+  const known = stateAt(landed, states);
+  if (known !== undefined) return { after_state: known };
+  const stayed = new URL(landed).pathname === new URL(started).pathname;
+  return stayed ? { after_state: stateIdOf(page, states) } : {};
 }
 
 /** A state id, or the id of the state a path like "/titles" belongs to. */
@@ -377,7 +386,11 @@ function stateAt(url: string, states: StateKnowledge): string | undefined {
     return undefined;
   }
   const trimmed = path.length > 1 ? path.replace(/\/+$/, "") : path;
-  for (const [id, template] of states.urls) {
+  // The most literal template first: /titles/new before /titles/:id.
+  const ranked = [...states.urls].sort(
+    ([, a], [, b]) => (a.match(/:/g)?.length ?? 0) - (b.match(/:/g)?.length ?? 0),
+  );
+  for (const [id, template] of ranked) {
     const pattern = template.split("?")[0]?.replace(/\/+$/, "") || "/";
     const regex = new RegExp(
       `^${pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/:[a-zA-Z0-9_]+/g, "[^/]+")}$`,

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { LEGACY_CONFIG, PORTOLAN_DIR } from "@abubakarsiddiik/protocol";
 import { findChrome } from "@abubakarsiddiik/substrate";
@@ -50,9 +50,9 @@ const CLIENTS: ClientCandidate[] = [
   },
   {
     name: "claude-code",
-    // The project's .mcp.json first: a server configured there is this project's.
+    // The project's .mcp.json first (here or in a parent): a server there is this project's.
     paths: (home, _env, _platform, cwd) => [
-      join(cwd, ".mcp.json"),
+      ...ancestors(cwd).map((dir) => join(dir, ".mcp.json")),
       join(home, ".claude.json"),
       join(home, ".claude/settings.json"),
     ],
@@ -277,25 +277,109 @@ function checkClients(
 export function servesPortolan(text: string, cwd: string): boolean {
   let config: unknown;
   try {
-    config = JSON.parse(text);
+    config = JSON.parse(stripJsonc(text));
   } catch {
-    // TOML (Codex): a [mcp_servers.<name>] table whose lines mention portolan.
+    // TOML (Codex): a [mcp_servers.<name>] table that runs portolan.
     return text
       .split(/^(?=\[)/m)
-      .some((table) => /^\[mcp_servers\./.test(table) && /portolan/i.test(table));
+      .some(
+        (table) =>
+          /^\[mcp_servers\./.test(table) &&
+          (/^\[mcp_servers\.["']?portolan["']?\]/.test(table) ||
+            /^\s*(command|args)\s*=.*(@abubakarsiddiik\/portolan|["'/]portolan["'])/m.test(table)),
+      );
   }
   if (typeof config !== "object" || config === null) return false;
 
   const record = config as Record<string, unknown>;
   const projects = record.projects as Record<string, { mcpServers?: unknown }> | undefined;
-  const scopes = [record.mcpServers, record.servers, projects?.[cwd]?.mcpServers];
+  const scopes = [
+    record.mcpServers,
+    record.servers,
+    ...ancestors(cwd).map((dir) => projects?.[dir]?.mcpServers),
+  ];
 
   return scopes.some(
     (servers) =>
       typeof servers === "object" &&
       servers !== null &&
-      Object.values(servers).some((server) => /portolan/i.test(JSON.stringify(server ?? {}))),
+      Object.entries(servers).some(([name, server]) => runsPortolan(name, server)),
   );
+}
+
+/**
+ * A server entry that runs Portolan: named portolan, or whose command or
+ * arguments are the portolan binary or package. A folder called portolan in
+ * another tool's arguments does not count.
+ */
+function runsPortolan(name: string, server: unknown): boolean {
+  if (/^portolan\b/i.test(name)) return true;
+  if (typeof server !== "object" || server === null) return false;
+  const entry = server as { command?: unknown; args?: unknown };
+  const command = typeof entry.command === "string" ? entry.command : undefined;
+  const args = Array.isArray(entry.args)
+    ? entry.args.filter((arg): arg is string => typeof arg === "string")
+    : [];
+
+  const isBinary = (part: string) => /^portolan(\.cmd|\.exe)?$/i.test(basename(part));
+  return (
+    [command, ...args].some(
+      (part) =>
+        part !== undefined &&
+        (part.includes("@abubakarsiddiik/portolan") ||
+          /portolan[\\/]dist[\\/]bin\.js$/i.test(part)),
+    ) ||
+    (command !== undefined && isBinary(command)) ||
+    // A portolan binary passed to a runner; a plain folder named portolan is not one.
+    args.some((arg) => isBinary(arg) && (!/[\\/]/.test(arg) || /[\\/]\.?bin[\\/]/.test(arg)))
+  );
+}
+
+/** The directory and its parents, so a check run from a subfolder finds the project. */
+function ancestors(dir: string): string[] {
+  const found: string[] = [];
+  let current = resolve(dir);
+  for (let depth = 0; depth < 20; depth += 1) {
+    found.push(current);
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return found;
+}
+
+/** JSON with comments and trailing commas, as VS Code's mcp.json allows. */
+function stripJsonc(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] as string;
+    const next = text[index + 1];
+    if (inString) {
+      out += char;
+      if (char === "\\") {
+        out += next ?? "";
+        index += 1;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      out += char;
+    } else if (char === "/" && next === "/") {
+      while (index < text.length && text[index] !== "\n") index += 1;
+      out += "\n";
+    } else if (char === "/" && next === "*") {
+      index += 2;
+      while (index < text.length && !(text[index] === "*" && text[index + 1] === "/")) index += 1;
+      index += 1;
+    } else {
+      out += char;
+    }
+  }
+  return out.replace(/,(\s*[}\]])/g, "$1");
 }
 
 function chromeVersion(path: string): string | undefined {

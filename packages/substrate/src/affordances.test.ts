@@ -220,15 +220,23 @@ describe("page content", () => {
       nodes: [
         node({ nodeId: "1", role: "image", name: "Revenue by month", bounds: big }),
         node({ nodeId: "2", role: "image", bounds: big }),
-        node({ nodeId: "3", role: "image", name: "tiny", bounds: rect() }),
+        node({ nodeId: "3", role: "image", bounds: rect() }),
+        node({ nodeId: "5", role: "image", name: "Avatar", bounds: rect() }),
         node({ nodeId: "4", role: "image", name: "hidden", visible: false, bounds: big }),
       ],
       canvas: 2,
+      svg: 3,
     });
 
-    expect(content).toEqual({ images: ["Revenue by month"], unlabeled_images: 1, canvas: 2 });
+    // A small unlabeled image is an icon; a small named one (an avatar) still counts.
+    expect(content).toEqual({
+      images: ["Revenue by month", "Avatar"],
+      unlabeled_images: 1,
+      canvas: 2,
+      svg: 3,
+    });
     expect(renderPageContent(content)).toBe(
-      'images: "Revenue by month"; 1 without text, 2 canvas - call screenshot to see them',
+      'images: "Revenue by month", "Avatar"; 1 without text, 2 canvas, 3 svg drawings - call screenshot to see them',
     );
   });
 
@@ -241,6 +249,7 @@ describe("page content", () => {
       images: ["A long chart title", "Another chart"],
       unlabeled_images: 0,
       canvas: 0,
+      svg: 0,
     };
     expect(renderPageContent(content, 40)).toBe("images: 2 more named");
   });

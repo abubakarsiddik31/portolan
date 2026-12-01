@@ -20,43 +20,37 @@ export const ICON_ROLES = new Set(["button", "link", "menuitem", "tab"]);
 const MAX_DEPTH = 6;
 const MAX_NODES = 60;
 
-/**
- * Class prefixes of common icon sets. The rest of the token is the icon.
- * `fa` covers Font Awesome's `fa-trash`; its style and size tokens are in
- * NOT_ICONS.
- */
+/** Class prefixes of common icon sets. The rest of the token is the icon. */
 const ICON_CLASS =
-  /^(?:lucide|fa|bi|mdi|ri|ti|tabler-icon|ph|octicon|glyphicon|icon|feather|heroicon)-(.+)$/;
+  /^(lucide|fa|bi|mdi|ri|ti|tabler-icon|ph|octicon|glyphicon|icon|feather|heroicon)-(.+)$/;
 
-/** Tokens an icon-set prefix also uses for size, style and animation. */
+/**
+ * Tokens that share an icon-set prefix but are not icons: a generic `icon-*`
+ * size or wrapper class. `lucide-rotate-ccw` and `tabler-icon-stack` are real
+ * icons, so only these exact tokens are skipped.
+ */
 const NOT_ICONS = new Set([
-  "solid",
-  "regular",
-  "light",
-  "thin",
-  "duotone",
-  "brands",
-  "sharp",
-  "fw",
-  "lg",
   "sm",
+  "md",
+  "lg",
   "xs",
   "xl",
-  "spin",
-  "pulse",
-  "border",
-  "inverse",
-  "stack",
-  "li",
-  "ul",
-  "flip-horizontal",
-  "flip-vertical",
   "button",
   "btn",
   "only",
   "wrapper",
   "container",
 ]);
+
+/**
+ * Font Awesome's style, size and animation classes (`fa-solid`, `fa-2x`,
+ * `fa-rotate-90`). They apply to `fa-` only: `fa-rotate-right` is an icon.
+ */
+const FA_MODIFIER =
+  /^(solid|regular|light|thin|duotone|brands|sharp|fw|lg|sm|xs|xl|2xs|2xl|\d+x|spin|spin-pulse|spin-reverse|pulse|beat|beat-fade|bounce|fade|flip|shake|border|inverse|li|ul|stack|stack-\dx|rotate-(90|180|270|by)|flip-(horizontal|vertical|both)|pull-(left|right|start|end)|layers.*|swap-opacity)$/;
+
+/** A Material UI icon's dev-build test id: `DeleteIcon`, `DarkModeOutlinedIcon`. */
+const MUI_TEST_ID = /^([A-Z][A-Za-z0-9]*?)(?:Outlined|Rounded|Sharp|TwoTone)?Icon$/;
 
 const MATERIAL = /^material-(?:icons|symbols)(?:-[a-z]+)?$/;
 
@@ -92,6 +86,7 @@ export function iconName(tree: DomTree, root: number): string | undefined {
     (index) => labelAttribute(tree, index, index === root),
     (index) => spriteRef(tree, index),
     (index) => iconClass(tree, index),
+    (index) => muiTestId(tree, index),
     (index) => ligature(tree, index),
     (index) => imageFile(tree, index),
   ];
@@ -157,13 +152,25 @@ function iconClass(tree: DomTree, index: number): string | undefined {
 
   for (const token of classes.split(/\s+/)) {
     const match = ICON_CLASS.exec(token.toLowerCase());
-    const icon = match?.[1];
-    if (icon === undefined || NOT_ICONS.has(icon) || /^\d+x$/.test(icon)) continue;
-    if (/^(pull|rotate|flip|border|size|stack)-/.test(icon)) continue;
+    const prefix = match?.[1];
+    const icon = match?.[2];
+    if (prefix === undefined || icon === undefined || NOT_ICONS.has(icon)) continue;
+    if (prefix === "fa" && FA_MODIFIER.test(icon)) continue;
     return icon;
   }
 
   return undefined;
+}
+
+/**
+ * Material UI's `<svg data-testid="DeleteIcon">`. Production builds drop the
+ * attribute, but a dev server, which is what a map is often built against,
+ * keeps it. Only an svg's test id counts; the control's own is a locator.
+ */
+function muiTestId(tree: DomTree, index: number): string | undefined {
+  if (tree.nodeName[index]?.toLowerCase() !== "svg") return undefined;
+  const id = tree.attributes[index]?.["data-testid"];
+  return id === undefined ? undefined : MUI_TEST_ID.exec(id)?.[1];
 }
 
 function ligature(tree: DomTree, index: number): string | undefined {

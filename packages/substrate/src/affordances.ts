@@ -300,10 +300,12 @@ export type PageContent = {
   unlabeled_images: number;
   /** Visible `<canvas>` elements, usually charts. */
   canvas: number;
+  /** Visible chart-sized `<svg>` drawings with no text, usually charts. */
+  svg: number;
 };
 
-/** An image smaller than this on both sides is an icon or a spacer. */
-const MIN_IMAGE_PX = 24;
+/** An unlabeled image this size or smaller on both sides is an icon or a spacer. */
+const MIN_IMAGE_PX = 32;
 const MAX_IMAGES = 8;
 
 /**
@@ -313,25 +315,31 @@ const MAX_IMAGES = 8;
  * from an empty page. This names the images that have text and counts the
  * ones that do not, so the agent knows when a screenshot would tell it more.
  */
-export function pageContent(snapshot: Pick<Snapshot, "nodes" | "canvas">): PageContent {
+export function pageContent(snapshot: Pick<Snapshot, "nodes" | "canvas" | "svg">): PageContent {
   const images: string[] = [];
   let unlabeled = 0;
 
   for (const node of snapshot.nodes) {
     if (!node.visible || (node.role !== "image" && node.role !== "img")) continue;
-    const bounds = node.bounds;
-    if (bounds !== undefined && bounds.width < MIN_IMAGE_PX && bounds.height < MIN_IMAGE_PX) {
-      continue;
-    }
     const name = node.name.replace(/\s+/g, " ").trim();
     if (name.length === 0) {
+      // A small unlabeled image is an icon or a spacer, not worth a screenshot.
+      const bounds = node.bounds;
+      if (bounds !== undefined && bounds.width <= MIN_IMAGE_PX && bounds.height <= MIN_IMAGE_PX) {
+        continue;
+      }
       unlabeled += 1;
     } else if (!images.includes(name)) {
       images.push(name.length > 80 ? `${name.slice(0, 77)}...` : name);
     }
   }
 
-  return { images, unlabeled_images: unlabeled, canvas: snapshot.canvas ?? 0 };
+  return {
+    images,
+    unlabeled_images: unlabeled,
+    canvas: snapshot.canvas ?? 0,
+    svg: snapshot.svg ?? 0,
+  };
 }
 
 /**
@@ -339,7 +347,7 @@ export function pageContent(snapshot: Pick<Snapshot, "nodes" | "canvas">): PageC
  * `maxChars` keeps it inside a token budget; names are dropped before counts.
  */
 export function renderPageContent(content: PageContent, maxChars = 400): string | undefined {
-  const unseen = content.unlabeled_images + content.canvas;
+  const unseen = content.unlabeled_images + content.canvas + content.svg;
   if (content.images.length === 0 && unseen === 0) return undefined;
   const hint = unseen > 0 ? " - call screenshot to see them" : "";
 
@@ -349,6 +357,7 @@ export function renderPageContent(content: PageContent, maxChars = 400): string 
       hidden > 0 ? `${hidden} more named` : undefined,
       content.unlabeled_images > 0 ? `${content.unlabeled_images} without text` : undefined,
       content.canvas > 0 ? `${content.canvas} canvas` : undefined,
+      content.svg > 0 ? `${content.svg} svg drawing${content.svg === 1 ? "" : "s"}` : undefined,
     ].filter((part) => part !== undefined);
     const parts = [names.map((name) => JSON.stringify(name)).join(", "), counts.join(", ")];
     return `images: ${parts.filter((part) => part.length > 0).join("; ")}${hint}`;

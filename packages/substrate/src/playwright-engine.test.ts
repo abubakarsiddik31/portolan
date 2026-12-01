@@ -41,6 +41,11 @@ const VISUAL = `<!doctype html>
   <img src="/chart.png" alt="Revenue by month" width="200" height="120">
   <canvas width="200" height="120"></canvas>
   <canvas width="200" height="120" style="display: none"></canvas>
+  <div role="img" aria-hidden="true"></div>
+  <svg class="MuiChartsSvgLayer-root" aria-hidden="true" width="400" height="200"><g><rect width="10" height="10"/></g></svg>
+  <svg role="application" class="recharts-surface" width="400" height="200"><rect width="10" height="10"/></svg>
+  <svg role="img" aria-label="Sales" width="400" height="200"></svg>
+  <svg width="16" height="16"><path d="M0 0h1"/></svg>
 </body>
 </html>`;
 
@@ -162,6 +167,9 @@ describe.skipIf(!ENABLED)("playwright engine", () => {
       "button|Save|",
     ]);
     expect(snapshot.canvas).toBe(1);
+    // The two chart svgs; not the labeled one (it is an image), the small one,
+    // or the icons inside buttons.
+    expect(snapshot.svg).toBe(2);
 
     const png = await current().screenshot();
     expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);

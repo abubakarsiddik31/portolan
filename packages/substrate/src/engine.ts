@@ -51,6 +51,11 @@ export type Snapshot = {
    * tree, so a chart drawn on one is otherwise invisible to an agent.
    */
   canvas?: number;
+  /**
+   * Visible chart-sized `<svg>` drawings that are not in the accessibility
+   * tree: chart libraries draw them `aria-hidden`.
+   */
+  svg?: number;
 };
 
 export type NetworkEffect = {

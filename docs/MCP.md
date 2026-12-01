@@ -62,20 +62,23 @@ A control with no accessible name is shown by what its icon is, read from the
 DOM: `button [icon: trash]`. Chrome drops `aria-hidden` icons from the
 accessibility tree, so an unlabeled pencil or trash button would otherwise be
 `(unnamed)`. The icon comes from an SVG `<title>`, a sprite `<use href="#icon-x">`,
-an icon-set class (`lucide-trash-2`, `fa-pencil`), a Material ligature, or the
-image file name, with build hashes and variant numbers removed. It is a guess, so
+an icon-set class (`lucide-trash-2`, `fa-pencil`), a Material UI icon's
+dev-build `data-testid="DeleteIcon"`, a Material ligature, or the image file name, with build hashes and variant numbers removed. It is a guess, so
 it never replaces the accessible name: `json` carries it as `icon` next to an
 empty `name`, and ops that click such a control use an `icon` locator.
 
 After the affordances, `view` adds one line when the page shows images or
-charts: the images that have text, and counts of the ones that do not and of
-visible `<canvas>` elements, which Chrome leaves out of the accessibility tree:
+charts: the images that have text, and counts of the ones that do not (larger
+than 32px), of visible `<canvas>` elements, and of chart-sized `<svg>`
+drawings. Chrome leaves canvases out of the accessibility tree, and chart
+libraries (MUI X, Recharts, Nivo) draw their SVG `aria-hidden`, so without
+this line a dashboard of charts looks empty:
 
 ```
-images: "Revenue by month"; 2 without text, 1 canvas - call screenshot to see them
+images: "Revenue by month"; 2 without text, 1 canvas, 3 svg drawings - call screenshot to see them
 ```
 
-`json` carries the same as `content: { images, unlabeled_images, canvas }`. With
+`json` carries the same as `content: { images, unlabeled_images, canvas, svg }`. With
 `max_tokens`, the line gets at most 15% of the budget and drops names before
 counts, so it never pushes a control out.
 

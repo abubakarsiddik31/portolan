@@ -49,6 +49,25 @@ describe("iconName", () => {
     expect(iconName(dom, 0)).toBe("pencil");
   });
 
+  it("keeps real icons that share a word with a modifier", () => {
+    const cls = (c: string) => iconName(button({ tag: "svg", attrs: { class: c } }), 0);
+    expect(cls("lucide lucide-rotate-ccw")).toBe("rotate ccw");
+    expect(cls("lucide lucide-flip-horizontal")).toBe("flip horizontal");
+    expect(cls("tabler-icon tabler-icon-stack")).toBe("stack");
+    expect(cls("bi bi-border-all")).toBe("border all");
+    expect(cls("fa-solid fa-rotate-90 fa-rotate-right")).toBe("rotate right");
+    expect(cls("fa fa-border fa-pull-left fa-spin fa-gear")).toBe("gear");
+    expect(cls("icon icon-lg")).toBeUndefined();
+  });
+
+  it("reads a Material UI icon's test id from a dev build", () => {
+    const named = (id: string) =>
+      iconName(button({ tag: "svg", attrs: { class: "MuiSvgIcon-root", "data-testid": id } }), 0);
+    expect(named("DeleteIcon")).toBe("delete");
+    expect(named("DarkModeOutlinedIcon")).toBe("dark mode");
+    expect(named("row-delete")).toBeUndefined();
+  });
+
   it("reads a sprite reference", () => {
     const dom = button({
       tag: "svg",

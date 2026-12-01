@@ -92,11 +92,11 @@ node packages/cli/dist/bin.js doctor
 The demo above uses a fixture map. For your own app, let Portolan discover it:
 
 ```bash
-portolan init --site myapp
+portolan init --site myapp --url https://app.example
 
 # optional, for pages behind auth
 portolan auth login --url https://app.example/sign-in \
-  --out ./.portolan/state/auth.json
+  --out ./.portolan/state/auth.json --wait-for /dashboard
 
 portolan map build --maps ./.portolan/maps --site myapp \
   --url http://localhost:3000 \

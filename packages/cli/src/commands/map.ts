@@ -23,12 +23,10 @@ import {
   type CapabilityLedger,
   coverageOf,
   createDraft,
-  DEFAULT_RULES,
   type DomDiscovery,
   type DraftTask,
   discoverDom,
   type Endpoint,
-  endpointCoverage,
   formatCoverage,
   linkEndpoints,
   type MapDraft,
@@ -50,8 +48,6 @@ import {
   findChrome,
   loadPolicy,
   PlaywrightEngine,
-  type PolicyRule,
-  ruleMatchesLabel,
   Substrate,
 } from "@abubakarsiddiik/substrate";
 
@@ -111,8 +107,6 @@ export type MapBuildInput = {
   routesFrom?: RouteFramework;
   /** Source directory for `routesFrom`. Default `src`. */
   src?: string;
-  /** Click safe buttons during discovery to find routes only a button reaches. */
-  explore?: boolean;
   /** Do not propose postconditions from recorded runs. */
   noInferPost?: boolean;
   /** An op with no postcondition is not verified unless `no_post` marks it deliberate. */
@@ -170,7 +164,6 @@ export async function runMapBuild(
     verify: input.verify,
     verifyWrites: input.verifyWrites,
     publish: input.publish,
-    explore: input.explore === true,
     requireComplete: input.requireComplete === true,
   };
   const entry = (rest: Partial<BuildEntry>): BuildEntry => ({
@@ -292,11 +285,6 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
         .filter((route) => !route.includes(":"))
         .map((route) => new URL(route, origin).toString()),
     ];
-    const exploreBlocked: PolicyRule[] = [
-      ...DEFAULT_RULES,
-      ...policyRules,
-      ...(input.exclude ?? []).map((label) => ({ category: "manual", label })),
-    ];
 
     if (entry !== undefined) {
       let substrate = deps.substrate;
@@ -317,14 +305,6 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
             : {}),
         ...(routes.length > 0 ? { routes } : {}),
         ...loginPathOf(input.storageState),
-        ...(input.explore === true
-          ? {
-              explore: {
-                safe: (name: string) =>
-                  !exploreBlocked.some((rule) => ruleMatchesLabel(rule, name)),
-              },
-            }
-          : {}),
         ...(input.maxPages !== undefined ? { maxPages: input.maxPages } : {}),
         reserved: { linkTargets: reservedTargets },
       });

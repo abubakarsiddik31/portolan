@@ -14,7 +14,6 @@ const BOOLEAN_FLAGS = new Set([
   "dry-run",
   "include-quarantined",
   "mcp",
-  "explore",
   "force",
   "gaps",
   "headed",

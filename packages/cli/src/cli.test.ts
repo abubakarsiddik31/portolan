@@ -10,8 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { CompiledCandidate, PublishResult, VerifyReport } from "@abubakarsiddiik/compiler";
-import type { SiteMap } from "@abubakarsiddiik/protocol";
+import type { VerifyReport } from "@abubakarsiddiik/compiler";
 import { QaStore, readCaseFile } from "@abubakarsiddiik/qa";
 import type { StdioServerHandle } from "@abubakarsiddiik/server";
 import type { FastifyInstance } from "fastify";
@@ -19,8 +18,6 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { isBooleanFlag, parseArgs } from "./args.js";
 import { main } from "./cli.js";
-import { runBench } from "./commands/bench.js";
-import { runCompile } from "./commands/compile.js";
 import { runExportSkills } from "./commands/export-skills.js";
 import { runInit } from "./commands/init.js";
 import { type McpInput, watchPortFrom } from "./commands/mcp.js";
@@ -36,10 +33,6 @@ function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "portolan-cli-"));
   dirs.push(dir);
   return dir;
-}
-
-function map(): SiteMap {
-  return JSON.parse(readFileSync(STORE_MAP, "utf8")) as SiteMap;
 }
 
 function capture(): { lines: string[]; out: (line: string) => void; err: (line: string) => void } {
@@ -155,6 +148,57 @@ describe("map capability", () => {
       source: "manual",
       reason: "destructive",
     });
+  });
+
+  it("says --explore was removed instead of ignoring it", async () => {
+    const result = capture();
+    const code = await main(
+      [
+        "map",
+        "build",
+        "--site",
+        "demo",
+        "--maps",
+        tempDir(),
+        "--url",
+        "http://x.test/",
+        "--explore",
+      ],
+      {
+        out: result.out,
+        err: result.err,
+        map: async () => {
+          throw new Error("must not run");
+        },
+      },
+    );
+    expect(code).toBe(1);
+    expect(result.lines.join("\n")).toContain("--explore was removed");
+  });
+
+  it("refuses a hand-added link and points at the crawl", async () => {
+    const result = capture();
+    const code = await main(
+      [
+        "map",
+        "capability",
+        "add",
+        "--site",
+        "demo",
+        "--maps",
+        tempDir(),
+        "--page",
+        "titles",
+        "--kind",
+        "link",
+        "--name",
+        "Reviews",
+      ],
+      { out: result.out, err: result.err },
+    );
+
+    expect(code).toBe(1);
+    expect(result.lines.join("\n")).toContain("--routes");
   });
 });
 
@@ -399,165 +443,6 @@ describe("export-skills", () => {
   });
 });
 
-describe("compile", () => {
-  it("publishes the candidates from injected compiler functions", async () => {
-    const dir = tempDir();
-    const mapPath = join(dir, "v1.json");
-    const tracePath = join(dir, "trace.json");
-    writeFileSync(mapPath, readFileSync(STORE_MAP, "utf8"));
-    writeFileSync(
-      tracePath,
-      JSON.stringify({
-        scope_id: "s",
-        sid: "s",
-        intent: "search",
-        effect: "read",
-        started_at: "x",
-        entries: [],
-      }),
-    );
-
-    const siteMap = map();
-    const candidate = {
-      op: siteMap.ops[0],
-      tier: "ui",
-      segment: {},
-    } as unknown as CompiledCandidate;
-
-    let publishedCandidates: unknown[] | undefined;
-    const result = await runCompile(
-      { mapPath, tracePaths: [tracePath] },
-      {
-        compileCandidates: async () => [candidate],
-        verifyOp: async (options) => ({ op: options.op.name, verified: true, impls: [] }),
-        publishMap: async (options) => {
-          publishedCandidates = options.candidates;
-          return {
-            version: 2,
-            path: join(dir, "v2.json"),
-            map: siteMap,
-            diff: { added: [], changed: ["search"], unchanged: [], held: [], rejected: [] },
-          } satisfies PublishResult;
-        },
-      },
-    );
-
-    expect(result.published.version).toBe(2);
-    expect(publishedCandidates).toHaveLength(1);
-  });
-
-  describe("a recorded write the map does not name", () => {
-    const at = "2026-11-17T00:00:00.000Z";
-    const act = (name: string, v: number, effects: unknown[] = []) => ({
-      kind: "act",
-      at,
-      ref: `e${v}`,
-      do: "click",
-      locator: { role: "button", name, ordinal: 0 },
-      doc: 1,
-      v,
-      url: "http://store.test/keys",
-      effects,
-      delta: { navigation: false, entries: [] },
-    });
-
-    function setup() {
-      const dir = tempDir();
-      const mapPath = join(dir, "v1.json");
-      const tracePath = join(dir, "trace.json");
-      writeFileSync(mapPath, readFileSync(STORE_MAP, "utf8"));
-      writeFileSync(
-        tracePath,
-        JSON.stringify({
-          scope_id: "run-1",
-          sid: "s",
-          intent: "create a key",
-          effect: "write",
-          started_at: at,
-          ended_at: at,
-          entries: [
-            act("Create API Key", 1, [
-              {
-                kind: "network",
-                method: "POST",
-                url: "http://store.test/api/keys",
-                status: 200,
-                request_body: { name: "k" },
-                response_body: { id: 1 },
-              },
-            ]),
-            act("Done", 2),
-          ],
-        }),
-      );
-      return { dir, mapPath, tracePath };
-    }
-
-    it("names it after the write and holds it until --verify-writes with params", async () => {
-      const { mapPath, tracePath } = setup();
-
-      await expect(
-        runCompile(
-          { mapPath, tracePaths: [tracePath] },
-          { verifyOp: async (o) => ({ op: o.op.name, verified: true, impls: [] }) },
-        ),
-      ).rejects.toThrow(/create_api_key is a write; verify it explicitly with --verify-writes/);
-    });
-
-    it("publishes it as a ui write once verified with explicit params", async () => {
-      const { dir, mapPath, tracePath } = setup();
-      const paramsPath = join(dir, "params.json");
-      writeFileSync(
-        paramsPath,
-        JSON.stringify({ create_api_key: [{ name: "a" }, { name: "b" }, { name: "c" }] }),
-      );
-
-      const result = await runCompile(
-        { mapPath, tracePaths: [tracePath], paramsPath, verifyWrites: true },
-        { verifyOp: async (o) => ({ op: o.op.name, verified: true, impls: [] }) },
-      );
-
-      const op = result.published.map.ops.find((candidate) => candidate.name === "create_api_key");
-      expect(op).toMatchObject({ effect: "write" });
-      expect(op?.impls[0]?.tier).toBe("ui");
-      expect(result.reports).toHaveLength(1);
-    });
-
-    it("does not publish a candidate that failed verification", async () => {
-      const { dir, mapPath, tracePath } = setup();
-      const paramsPath = join(dir, "params.json");
-      writeFileSync(
-        paramsPath,
-        JSON.stringify({ create_api_key: [{ name: "a" }, { name: "b" }, { name: "c" }] }),
-      );
-
-      await expect(
-        runCompile(
-          { mapPath, tracePaths: [tracePath], paramsPath, verifyWrites: true },
-          {
-            verifyOp: async (o) => ({
-              op: o.op.name,
-              verified: false,
-              impls: [],
-              reason: "every impl failed",
-            }),
-          },
-        ),
-      ).rejects.toThrow(/nothing verified[\s\S]*create_api_key: every impl failed/);
-    });
-  });
-
-  it("rejects a file that is not a trace", async () => {
-    const dir = tempDir();
-    const mapPath = join(dir, "v1.json");
-    const tracePath = join(dir, "trace.json");
-    writeFileSync(mapPath, readFileSync(STORE_MAP, "utf8"));
-    writeFileSync(tracePath, "{}");
-
-    await expect(runCompile({ mapPath, tracePaths: [tracePath] })).rejects.toThrow(/no entries/);
-  });
-});
-
 describe("verify", () => {
   it("verifies each requested op and reports a missing param set", async () => {
     const dir = tempDir();
@@ -581,34 +466,6 @@ describe("verify", () => {
     expect(result.reports[0]?.verified).toBe(true);
     expect(result.reports[1]?.reason).toMatch(/no param sets/);
     expect(result.ok).toBe(false);
-  });
-});
-
-describe("bench", () => {
-  it("lists suites when asked", async () => {
-    const result = await runBench({ list: true });
-    expect(result).toMatchObject({ listed: true });
-    if (result.listed) expect(result.suites).toContain("drift");
-  });
-
-  it("runs the named suite through the injected runner", async () => {
-    const ran: string[] = [];
-    const result = await runBench(
-      { suite: "drift" },
-      {
-        run: async (suite) => {
-          ran.push(suite);
-          return 0;
-        },
-      },
-    );
-
-    expect(ran).toEqual(["drift"]);
-    expect(result).toMatchObject({ listed: false, suite: "drift", code: 0 });
-  });
-
-  it("rejects an unknown suite", async () => {
-    await expect(runBench({ suite: "nope" })).rejects.toThrow(/unknown suite/);
   });
 });
 
@@ -665,15 +522,7 @@ describe("main", () => {
     expect(await main(["--help"], sink)).toBe(0);
     const text = sink.lines.join("\n");
 
-    for (const command of [
-      "init",
-      "serve",
-      "compile",
-      "verify",
-      "export-skills",
-      "bench",
-      "doctor",
-    ]) {
+    for (const command of ["init", "serve", "verify", "export-skills", "doctor"]) {
       expect(text).toContain(command);
     }
   });
@@ -723,7 +572,7 @@ describe("main", () => {
 
   it("returns 1 when a command throws", async () => {
     const sink = capture();
-    expect(await main(["compile"], sink)).toBe(1);
+    expect(await main(["verify"], sink)).toBe(1);
     expect(sink.lines.join("\n")).toContain("--map is required");
   });
 
@@ -828,12 +677,6 @@ describe("main", () => {
     expect(watchPortFrom(false, undefined, "4411")).toBe(4411);
     expect(watchPortFrom(false, 5000, "4411")).toBe(5000);
     expect(() => watchPortFrom(false, undefined, "yes please")).toThrow(/PORTOLAN_WATCH/);
-  });
-
-  it("runs bench --list through the dispatcher", async () => {
-    const sink = capture();
-    expect(await main(["bench", "--list"], sink)).toBe(0);
-    expect(sink.lines.join("\n")).toContain("suites:");
   });
 
   it("runs doctor through the dispatcher", async () => {

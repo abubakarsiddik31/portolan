@@ -32,18 +32,6 @@ Serves MCP over stdio for a client that spawns the process. It prints nothing
 on stdout except protocol frames. Reads `MAPS_DIR` and `DATABASE_PATH`, then
 the config file. This is the command every install snippet uses.
 
-### `portolan compile <trace...>`
-
-Compiles trace JSON files into candidate ops and publishes a new map version.
-The map supplies op names, schemas, and effects; the traces supply the
-evidence. A url op's post-state is captured from a live browser when
-`--base-url` is given.
-
-Options: `--map <path>` (required), `--base-url <url>`,
-`--outcome-checks <json>` (op name to the read op that proves the write),
-`--trace <path>` (repeatable, instead of positionals), `--chrome <path>`,
-`--headed`.
-
 ### `portolan verify`
 
 Verifies a map's ops on a fresh session. Each op needs at least three param
@@ -66,12 +54,6 @@ Exports a `portolan-<site>` skill from a map. Recipes are mined from any
 Options: `--map <path>` (required), `--out <dir>` (default `skills`),
 `--trace <path>` (repeatable), `--gotcha <text>` (repeatable).
 
-### `portolan bench [suite]`
-
-Runs a benchmark suite from the source checkout. `--list` prints the suites
-(`pilot`, `n3`, `drift`, `conformance`, `oracle`, `local`). The benchmark
-harness is not part of the published package.
-
 ### `portolan doctor [--json]`
 
 Diagnoses the local install:
@@ -81,10 +63,7 @@ Diagnoses the local install:
 | `node` | Node 22.12 or newer | fail |
 | `browser` | `CHROME_PATH`, then Chrome/Chromium; runs `--version` | fail |
 | `config` | `PORTOLAN_CONFIG`, else `./portolan.config.json`; must parse as a JSON object | fail if invalid, warn if absent |
-| `providers` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OLLAMA_HOST` | warn |
 | `clients` | Claude Desktop, Claude Code, Cursor, VS Code, Gemini CLI, Codex; does any name `portolan`? | warn |
-
-Provider values are never printed, only the provider names.
 
 ## Exit codes
 

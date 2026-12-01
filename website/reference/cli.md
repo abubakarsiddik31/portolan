@@ -21,12 +21,10 @@ portolan <command> [options]
 | `portolan map capability` | Add a capability manually or set its status/reason (`add` / `set`). |
 | `portolan mcp` | Serve MCP over stdio for a client to spawn. `--watch` opens a Chrome window you can watch, plus a live timeline of every tool call. |
 | `portolan serve` | Start the HTTP and MCP server. |
-| `portolan compile <trace...>` | Compile traces into candidates, verify them, and publish the ones that pass as a new map version. Flags: `--map`, `--base-url`, `--outcome-checks`, `--params`, `--verify-writes`. |
 | `portolan verify` | Verify a map's operations on a fresh session. |
 | `portolan export-skills` | Export a `portolan-<site>` skill from a map. |
 | `portolan qa <command>` | Agent-first QA: generate, run, repair, and verify test cases. |
-| `portolan bench [suite]` | Run a benchmark suite from the source checkout. |
-| `portolan doctor` | Diagnose the browser, config, providers, and clients. |
+| `portolan doctor` | Diagnose the browser, config, and clients. |
 
 ## Common options
 

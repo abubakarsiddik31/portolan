@@ -25,8 +25,6 @@ import {
   runAuthRefresh,
 } from "./commands/auth.js";
 import { type AuthRecipe, parseFill } from "./commands/auth-recipe.js";
-import { runBench } from "./commands/bench.js";
-import { runCompile } from "./commands/compile.js";
 import { runCoverageDiff } from "./commands/diff.js";
 import { runExportSkills } from "./commands/export-skills.js";
 import { runInit } from "./commands/init.js";
@@ -66,12 +64,10 @@ Commands:
   map coverage           report mapped vs missing app capabilities
   map capability         add or set a capability manually (add|set)
   policy allow <host...> add hosts to a site's egress allow list
-  compile <trace...>     compile traces into a new map version
   verify                 verify a map's ops on a fresh session
   export-skills          export a portolan-<site> skill from a map
-  bench [suite]          run a benchmark suite from the source checkout
   qa <command>           local, agent-first QA (see: portolan qa --help)
-  doctor [--json]        diagnose the browser, config, providers, and clients
+  doctor [--json]        diagnose the browser, config, and clients
 
 Common options:
   --config <path>        config file (default ./.portolan/config.json)
@@ -84,7 +80,6 @@ export type CliDeps = {
   migrate?: typeof runMigrate;
   serve?: typeof runServe;
   mcp?: typeof runMcp;
-  compile?: typeof runCompile;
   map?: typeof runMapBuild;
   record?: typeof runRecordGaps;
   sync?: typeof runSync;
@@ -94,7 +89,6 @@ export type CliDeps = {
   interactive?: boolean;
   verify?: typeof runVerify;
   exportSkills?: typeof runExportSkills;
-  bench?: typeof runBench;
   doctor?: typeof runDoctor;
   out?: (line: string) => void;
   err?: (line: string) => void;
@@ -264,11 +258,6 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           if (url !== undefined || outPath !== undefined) {
             throw new Error("--env takes its sign-in page and session path from the config");
           }
-          if (!interactive && !unattended && waitFor === undefined) {
-            throw new Error(
-              "auth login --env needs a terminal for a person to confirm the sign-in, --wait-for, or --fill/--script to sign in unattended",
-            );
-          }
           const qa = loadQaConfig(stringFlag(args, "config"), process.env, { warn: err }).config;
           const target = resolveLoginTarget(
             qa.environments,
@@ -278,6 +267,13 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           );
           url = target.url;
           outPath = target.out;
+        }
+        // Without a person to press Enter, only --wait-for or a recipe can say
+        // the sign-in is done; a URL change alone is the redirect to sign-in.
+        if (!interactive && !unattended && waitFor === undefined) {
+          throw new Error(
+            "auth login needs a terminal for a person to confirm the sign-in, --wait-for <path|css>, or --fill/--script to sign in unattended",
+          );
         }
         if (waitFor === undefined && interactive) confirm = pressEnter;
 
@@ -341,8 +337,14 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             if (page === undefined || name === undefined) {
               throw new Error("map capability add needs --page and --name");
             }
-            if (kind !== "button" && kind !== "form" && kind !== "link") {
-              throw new Error('--kind must be "button", "form", or "link"');
+            // A link capability comes from the crawl, keyed by the state it opens;
+            // a route the crawl cannot reach belongs in --routes or --url.
+            if (kind !== "button" && kind !== "form") {
+              throw new Error(
+                kind === "link"
+                  ? "links come from the crawl; add the route with map build --routes or --url"
+                  : '--kind must be "button" or "form"',
+              );
             }
             const status = stringFlag(args, "status") ?? "missing";
             if (status !== "missing" && status !== "excluded") {
@@ -352,16 +354,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             if (status === "excluded" && (reason === undefined || reason.length === 0)) {
               throw new Error("an excluded capability needs --reason");
             }
-            const target = stringFlag(args, "target");
-            if (kind === "link" && target === undefined) {
-              throw new Error("a link capability needs --target <state id>");
-            }
-            const base = makeCapabilityId({
-              page,
-              kind,
-              name,
-              ...(target !== undefined ? { target } : {}),
-            });
+            const base = makeCapabilityId({ page, kind, name });
             const existing = ledger.capabilities.find((item) => item.id === base);
             if (existing !== undefined) {
               existing.status = status;
@@ -371,11 +364,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
               ledger.capabilities.push({
                 id: base,
                 page,
-                trigger: {
-                  kind,
-                  name,
-                  ...(target !== undefined ? { target } : {}),
-                },
+                trigger: { kind, name },
                 status,
                 source: stringFlag(args, "source") === "code" ? "code" : "manual",
                 ...(reason !== undefined ? { reason } : {}),
@@ -587,7 +576,6 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             : {}),
           ...(routesFrom !== undefined ? { routesFrom } : {}),
           ...(stringFlag(args, "src") !== undefined ? { src: stringFlag(args, "src") } : {}),
-          explore: booleanFlag(args, "explore"),
           ...(baseUrl !== undefined ? { baseUrl } : {}),
           ...(traces.length > 0 ? { traces } : {}),
           // The configured default only applies to a traces-only build; with
@@ -688,6 +676,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           return failed ? 1 : 0;
         }
 
+        if (args.flags.explore !== undefined) {
+          throw new Error(
+            "--explore was removed; use map record --gaps to click missing controls, and --routes or --url for pages only a button reaches",
+          );
+        }
         const result = await (deps.map ?? runMapBuild)(buildInput);
 
         out(
@@ -714,7 +707,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           out(
             `${unreached.length} routes not reached: ${unreached.slice(0, 10).join(", ")}${unreached.length > 10 ? ", ..." : ""}`,
           );
-          out("  add --url entry points, --explore, or --params to reach them");
+          out("  add --url entry points or --params to reach them");
         }
         const cut = result.discovery?.truncated;
         if (cut !== undefined) {
@@ -753,44 +746,6 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             : `${site}: allowed ${result.added.join(", ")}`,
         );
         out(`  ${result.path}`);
-        return 0;
-      }
-
-      case "compile": {
-        const config = loadConfig(stringFlag(args, "config"));
-        const mapPath = required(args, "map");
-        const traces = [...args.positional, ...listFlag(args, "trace")];
-        const baseUrl = stringFlag(args, "base-url") ?? config.baseUrl;
-        const outcomeChecksPath = stringFlag(args, "outcome-checks");
-        const chrome = stringFlag(args, "chrome") ?? config.chrome;
-        const compileStorageState =
-          stringFlag(args, "storage-state") ??
-          process.env.PORTOLAN_STORAGE_STATE ??
-          config.storageState;
-        const result = await (deps.compile ?? runCompile)({
-          mapPath,
-          tracePaths: traces,
-          ...(baseUrl !== undefined ? { baseUrl } : {}),
-          ...(outcomeChecksPath !== undefined ? { outcomeChecksPath } : {}),
-          ...(stringFlag(args, "params") !== undefined
-            ? { paramsPath: stringFlag(args, "params") }
-            : {}),
-          verifyWrites: booleanFlag(args, "verify-writes"),
-          ...(chrome !== undefined ? { chrome } : {}),
-          ...(compileStorageState !== undefined ? { storageState: compileStorageState } : {}),
-          headless: booleanFlag(args, "headed") ? false : config.headless,
-        });
-        out(
-          `published v${result.published.version} at ${result.published.path} (${result.candidates.length} candidates)`,
-        );
-        for (const report of result.reports) {
-          out(
-            `${report.verified ? "ok  " : "FAIL"} ${report.op}${report.reason !== undefined ? ` — ${report.reason}` : ""}`,
-          );
-        }
-        out(
-          `  added ${result.published.diff.added.length}, changed ${result.published.diff.changed.length}, unchanged ${result.published.diff.unchanged.length}, held ${result.published.diff.held.length}, rejected ${result.published.diff.rejected.length}`,
-        );
         return 0;
       }
 
@@ -842,19 +797,6 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           `  ${result.skill.recipes.length} recipes, ${result.skill.validation.ok ? "valid" : "invalid"}`,
         );
         return result.skill.validation.ok ? 0 : 1;
-      }
-
-      case "bench": {
-        const result = await (deps.bench ?? runBench)({
-          ...(args.positional[0] !== undefined ? { suite: args.positional[0] } : {}),
-          list: booleanFlag(args, "list"),
-        });
-        if (result.listed) {
-          out(`suites: ${result.suites.join(", ")}`);
-          return 0;
-        }
-        out(`suite ${result.suite} exited ${result.code}`);
-        return result.code === 0 ? 0 : 1;
       }
 
       case "doctor": {

@@ -9,7 +9,7 @@ import { findChrome } from "@abubakarsiddiik/substrate";
 export type CheckStatus = "ok" | "warn" | "fail";
 
 export type DoctorCheck = {
-  name: "node" | "browser" | "config" | "providers" | "clients";
+  name: "node" | "browser" | "config" | "clients";
   status: CheckStatus;
   detail: string;
   /** What to do when the status is not ok. */
@@ -37,13 +37,6 @@ type ClientCandidate = {
   name: string;
   paths: (home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => string[];
 };
-
-const PROVIDERS: Array<{ key: string; label: string }> = [
-  { key: "ANTHROPIC_API_KEY", label: "anthropic" },
-  { key: "OPENAI_API_KEY", label: "openai" },
-  { key: "GEMINI_API_KEY", label: "gemini" },
-  { key: "OLLAMA_HOST", label: "ollama" },
-];
 
 const CLIENTS: ClientCandidate[] = [
   {
@@ -75,7 +68,7 @@ const CLIENTS: ClientCandidate[] = [
 
 /**
  * Diagnose the local install: the Node runtime, a browser, the config file,
- * model providers, and MCP clients.
+ * and MCP clients.
  *
  * Every probe is injectable so the test suite never depends on the machine it
  * runs on. `doctor` reports what it found; it never changes a file.
@@ -92,7 +85,6 @@ export function runDoctor(deps: DoctorDeps = {}): DoctorReport {
     checkNode(deps.nodeVersion ?? process.version),
     checkBrowser(deps.findChrome ?? findChrome, deps.chromeVersion ?? chromeVersion),
     checkConfig(env, cwd, exists, readFile),
-    checkProviders(env),
     checkClients(home, env, platform, exists, readFile),
   ];
 
@@ -217,24 +209,6 @@ function checkConfig(
   }
 
   return { name: "config", status: "ok", detail: path };
-}
-
-function checkProviders(env: NodeJS.ProcessEnv): DoctorCheck {
-  const configured = PROVIDERS.filter(({ key }) => {
-    const value = env[key];
-    return value !== undefined && value.length > 0;
-  }).map(({ label }) => label);
-
-  if (configured.length === 0) {
-    return {
-      name: "providers",
-      status: "warn",
-      detail: "no model provider configured; compiled maps still run",
-      fix: "set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or OLLAMA_HOST",
-    };
-  }
-
-  return { name: "providers", status: "ok", detail: `configured: ${configured.join(", ")}` };
 }
 
 function checkClients(

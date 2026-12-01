@@ -1,5 +1,12 @@
 # @abubakarsiddiik/skills
 
+## 0.1.8
+
+### Patch Changes
+
+- @abubakarsiddiik/compiler@0.3.1
+  - @abubakarsiddiik/runtime@0.2.1
+
 ## 0.1.7
 
 ### Patch Changes

@@ -1,5 +1,21 @@
 # @abubakarsiddiik/portolan
 
+## 0.4.2
+
+### Patch Changes
+
+- e98c305: Sessions survive apps that rotate their refresh token. A browser opened from a `--storage-state` file now merges its session back into that file when it closes, so the next run is still signed in. A cookie the browser dropped keeps its saved value, so a run that signs out cannot wipe a working session.
+  
+  `auth login` no longer saves an empty session when the start URL redirects to a sign-in page. In a terminal it asks you to press Enter once signed in, `--wait-for <path|selector>` says what signed in looks like, and a session with no cookies and no localStorage is refused. When a `map build` crawl finds nothing, it says where the crawl landed and the first task it recorded, and `init` without `--url` prints how to allow your app's host.
+- Updated dependencies [e98c305]
+  - @abubakarsiddiik/substrate@0.4.0
+  - @abubakarsiddiik/compiler@0.3.1
+  - @abubakarsiddiik/server@0.3.1
+  - @abubakarsiddiik/qa@0.3.1
+  - @abubakarsiddiik/runtime@0.2.1
+  - @abubakarsiddiik/sources@0.3.1
+  - @abubakarsiddiik/skills@0.1.8
+
 ## 0.4.1
 
 ### Minor Changes

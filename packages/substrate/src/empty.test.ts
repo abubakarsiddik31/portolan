@@ -50,6 +50,18 @@ describe("emptyReason", () => {
     expect(reason?.message).toContain("/api/v1/titles?page=1");
   });
 
+  it("names the wait-for a page never showed", () => {
+    const reason = emptyReason({
+      ...page("https://app.test/titles", []),
+      unsettled: { pending: [], waitingFor: "main table" },
+    });
+    expect(reason).toEqual({
+      code: "loading",
+      message:
+        "page on /titles never showed main table (the wait-for); check the selector, or raise settleMs",
+    });
+  });
+
   it("tells a page the accessibility tree cannot see from an empty one", () => {
     expect(emptyReason(page("https://app.test/titles", [], 42))?.message).toMatch(
       /DOM has 42 visible clickable elements .* accessibility tree has no controls/,

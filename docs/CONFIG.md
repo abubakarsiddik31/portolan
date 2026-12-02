@@ -34,6 +34,8 @@ older one.
 | `chrome` | string | unset | `map`, `verify` | Chrome binary. Unset means `CHROME_PATH`, then the usual install paths. |
 | `start` | string | unset | `map` | Command that boots the app, e.g. `"npm run dev"`; used with `--verify`. |
 | `storageState` | string | unset | `map`, `verify`, `mcp`, `serve` | Playwright storage-state file for pages behind auth. `PORTOLAN_STORAGE_STATE` overrides it. |
+| `settleMs` | integer | 8000 | `map`, `doctor --site`, `mcp`, `serve` | How long a page gets to go quiet before it is captured. Raise it for slow pages; `0` captures at once. `--settle-ms` overrides it. |
+| `waitFor` | string | unset | `map`, `doctor --site`, `mcp`, `serve` | What every ready page shows, for an app whose pages go quiet before their content arrives: a CSS selector, or `text=<words>`. `--wait-for` overrides it. |
 | `environments` | object | `{}` | `qa`, `auth` | Named targets: `{ "<name>": { "baseUrl", "profiles": [..], "loginUrl"?, "writes"? } }`. `writes` defaults to `false`. Parsed strictly; see [QA](./QA.md#101-environments-and-sessions). |
 | `headless` | boolean | `true` | `map`, `verify` | Run Chromium headless. `--headed` overrides it to `false`. |
 | `sessionTtlMs` | integer ≥ 1 | `1800000` (30 min) | `serve` | Idle time after which a session is closed. |

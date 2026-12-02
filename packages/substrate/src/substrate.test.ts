@@ -947,6 +947,74 @@ describe("settle waits on the page's own requests", () => {
     expect(sibling.unsettled?.pending).toEqual(["https://api.example.com/titles"]);
   }, 15_000);
 
+  it("waits past a quiet page for what a ready page shows, per substrate or per goto", async () => {
+    // Quiet with no requests out for 2 s, then the table renders.
+    const steps = [
+      ...Array.from({ length: 8 }, () => ({ names: ["Loading"] })),
+      { names: ["Loading", "Title 1"] },
+    ];
+    const withTable = (engine: Engine, checks: string[]) => {
+      let names: string[] = [];
+      const snapshot = engine.snapshot.bind(engine);
+      engine.snapshot = async () => {
+        const taken = await snapshot();
+        names = taken.nodes.map((node) => node.name);
+        return taken;
+      };
+      engine.evaluate = (async (expression: string) => {
+        checks.push(expression);
+        return expression.includes("Title 1") || expression.includes("table")
+          ? names.includes("Title 1")
+          : false;
+      }) as Engine["evaluate"];
+      return engine;
+    };
+
+    const checks: string[] = [];
+    const ready = await new Substrate(withTable(scripted(steps), checks), {
+      settleBudgetMs: 8_000,
+      waitFor: "main table",
+    }).settle();
+    expect(ready.snapshot.nodes.map((node) => node.name)).toContain("Title 1");
+    expect(ready.unsettled).toBeUndefined();
+    expect(checks[0]).toContain("querySelector");
+
+    // A goto's own waitFor; never shown, so the view says what it waited for.
+    const never = await new Substrate(withTable(scripted([{ names: ["Loading"] }]), []), {
+      settleBudgetMs: 1_500,
+    }).goto("https://app.test/titles", { waitFor: "text=Nothing here" });
+    expect(never.unsettled).toEqual({ pending: [], waitingFor: "text=Nothing here" });
+  }, 20_000);
+
+  it("rejects a wait-for that is not a CSS selector at once, even on a page that never goes quiet", async () => {
+    const engine = scripted([{ names: ["Ready"], pending: ["https://app.test/api/poll"] }]);
+    engine.evaluate = (async () => "invalid") as Engine["evaluate"];
+    const started = Date.now();
+    await expect(
+      new Substrate(engine, { settleBudgetMs: 5_000, waitFor: "button:has-text(Save)" }).settle(),
+    ).rejects.toThrow('wait for "button:has-text(Save)": not a valid CSS selector');
+    expect(Date.now() - started).toBeLessThan(1_000);
+  }, 10_000);
+
+  it("keeps a rotated session on a quiet page that never shows the wait-for, and skips it on false", async () => {
+    const engine = scripted([{ names: ["Settings"] }]);
+    let saves = 0;
+    engine.evaluate = (async () => false) as Engine["evaluate"];
+    engine.persistSession = async () => {
+      saves += 1;
+    };
+    const substrate = new Substrate(engine, { settleBudgetMs: 2_000, waitFor: "main table" });
+    const view = await substrate.settle();
+    expect(view.unsettled?.waitingFor).toBe("main table");
+    expect(saves).toBe(1);
+
+    // A sign-in form never shows the app's wait-for: false settles on quiet alone.
+    const started = Date.now();
+    const quiet = await substrate.settle(false);
+    expect(quiet.unsettled).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(1_900);
+  }, 15_000);
+
   it("marks a capture unsettled when the budget runs out with requests pending", async () => {
     const stuck = { names: ["Loading"], pending: ["https://app.test/api/v1/titles"] };
     const view = await new Substrate(scripted([stuck]), { settleBudgetMs: 1_000 }).settle();

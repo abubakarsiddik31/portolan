@@ -1031,6 +1031,52 @@ describe("build journal", () => {
   });
 });
 
+describe("map build on a published map", () => {
+  it("does not call an open op unseen when the crawl still sees its link", async () => {
+    const dir = tempDir();
+    const input = {
+      site: "app",
+      mapsDir: dir,
+      url: "http://app.test/",
+      verify: true,
+      verifyWrites: false,
+      publish: true,
+    };
+    await runMapBuild(input, { substrate, verify });
+    const again = await runMapBuild({ ...input, publish: false }, { substrate, verify });
+    expect(again.draft.tasks.filter((task) => task.kind === "restore_op")).toEqual([]);
+  });
+});
+
+describe("map build --wait-for", () => {
+  it("verifies on pages settled the way the crawl settled them", async () => {
+    const dir = tempDir();
+    const settles: unknown[] = [];
+    await runMapBuild(
+      {
+        site: "app",
+        mapsDir: join(dir, "maps"),
+        url: "http://app.test/",
+        verify: true,
+        verifyWrites: false,
+        publish: false,
+        appVersion: "b1",
+        settleMs: 15000,
+        waitFor: "main table",
+      },
+      {
+        substrate,
+        verify: async (options) => {
+          settles.push(options.settle);
+          return verify(options);
+        },
+      },
+    );
+    expect(settles.length).toBeGreaterThan(0);
+    expect(settles[0]).toEqual({ settleBudgetMs: 15000, waitFor: "main table" });
+  });
+});
+
 describe("crawlNotes", () => {
   it("says when the crawl landed somewhere other than --url", () => {
     expect(

@@ -724,7 +724,10 @@ describe("mcp surface", () => {
     }
   });
 
-  function exploreSubstrate(urls: string[]): FallbackSubstrate {
+  function exploreSubstrate(
+    urls: string[],
+    waits: Array<string | undefined> = [],
+  ): FallbackSubstrate {
     let snapshot = {
       doc: 1,
       v: 0,
@@ -738,10 +741,14 @@ describe("mcp surface", () => {
     return {
       view: async () => view(),
       state: () => view(),
-      goto: async (url: string) => {
+      goto: async (url: string, options?: { waitFor?: string }) => {
         urls.push(url);
+        waits.push(options?.waitFor);
         snapshot = { ...snapshot, v: snapshot.v + 1, url };
-        return view();
+        // A wait-for named "#never" is never shown.
+        return options?.waitFor === "#never"
+          ? { ...view(), unsettled: { pending: [], waitingFor: "#never" } }
+          : view();
       },
       act: async () => ({
         ok: true,
@@ -793,6 +800,37 @@ describe("mcp surface", () => {
       await extra.client.close();
       await extra.server.close();
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("opens an explore URL waiting for what open_url says a ready page shows", async () => {
+    const urls: string[] = [];
+    const waits: Array<string | undefined> = [];
+    const extra = await connect({ substrateFactory: async () => exploreSubstrate(urls, waits) });
+
+    try {
+      await extra.client.callTool({
+        name: "open_url",
+        arguments: {
+          url: "https://app.herbie.dev/titles",
+          intent: "list titles",
+          wait_for: "main table",
+        },
+      });
+      const shown = textOf(await extra.client.callTool({ name: "view", arguments: {} }));
+      expect(urls).toEqual(["https://app.herbie.dev/titles"]);
+      expect(waits).toEqual(["main table"]);
+      expect(shown).not.toContain("not ready");
+
+      await extra.client.callTool({
+        name: "open_url",
+        arguments: { url: "https://app.herbie.dev/slow", intent: "list", wait_for: "#never" },
+      });
+      const notReady = textOf(await extra.client.callTool({ name: "view", arguments: {} }));
+      expect(notReady).toContain("not ready: the page never showed #never (wait_for)");
+    } finally {
+      await extra.client.close();
+      await extra.server.close();
     }
   });
 

@@ -33,6 +33,8 @@ older one.
 | `baseUrl` | string | unset | `map`, `verify` | Live site origin, used when `--url` / `--base-url` is not passed. |
 | `chrome` | string | unset | `map`, `verify` | Chrome binary. Unset means `CHROME_PATH`, then the usual install paths. |
 | `storageState` | string | unset | `map`, `verify`, `mcp`, `serve` | Playwright storage state for pages behind auth. `PORTOLAN_STORAGE_STATE` overrides it. |
+| `settleMs` | integer | 8000 | `map`, `doctor --site`, `mcp`, `serve` | How long a page gets to go quiet before it is captured. Raise it for slow pages; `0` captures at once. `--settle-ms` overrides it. |
+| `waitFor` | string | unset | `map`, `doctor --site`, `mcp`, `serve` | What every ready page shows, for an app whose pages go quiet before their content arrives: a CSS selector, or `text=<words>`. `--wait-for` overrides it. |
 | `start` | string | unset | `map` | Command that boots the app, e.g. `"npm run dev"`; used with `--verify`. |
 | `headless` | boolean | `true` | `map`, `verify` | Run Chromium headless. `--headed` overrides it to `false`. |
 | `sessionTtlMs` | integer ≥ 1 | `1800000` (30 min) | `serve` | Idle time after which a session is closed. |

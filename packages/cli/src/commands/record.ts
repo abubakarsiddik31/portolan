@@ -41,6 +41,10 @@ export type RecordGapsInput = {
   chrome?: string;
   headless?: boolean;
   storageState?: string;
+  /** How long a page gets to go quiet, in ms. Default 8000. */
+  settleMs?: number;
+  /** What a ready page shows: a CSS selector, or `text=<words>`. */
+  waitFor?: string;
 };
 
 export type RecordStatus =
@@ -134,6 +138,8 @@ export async function runRecordGaps(
           ...(input.chrome !== undefined ? { chrome: input.chrome } : {}),
           ...(input.headless !== undefined ? { headless: input.headless } : {}),
           ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
+          ...(input.settleMs !== undefined ? { settleMs: input.settleMs } : {}),
+          ...(input.waitFor !== undefined ? { waitFor: input.waitFor } : {}),
           readOnly: "actions",
         })
       : undefined;

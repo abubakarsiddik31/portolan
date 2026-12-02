@@ -66,6 +66,8 @@ export type VerifyOptions = {
    * this call. Pass one to share a single Chrome across many ops.
    */
   browser?: BrowserHandle;
+  /** How a run's pages settle: the budget, and what a ready page shows. */
+  settle?: Pick<SubstrateOptions, "settleBudgetMs" | "waitFor">;
 };
 
 const MIN_PARAM_SETS = 3;
@@ -140,6 +142,7 @@ export async function verifyOp(options: VerifyOptions): Promise<VerifyReport> {
           ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
           ...(options.storageState !== undefined ? { storageState: options.storageState } : {}),
           ...(options.relogin !== undefined ? { relogin: options.relogin } : {}),
+          ...(options.settle !== undefined ? { settle: options.settle } : {}),
         }),
       );
 
@@ -187,6 +190,7 @@ async function runOnce(input: {
   setup: Array<{ op: string; params: Record<string, unknown> }>;
   storageState?: string;
   relogin?: VerifyOptions["relogin"];
+  settle?: VerifyOptions["settle"];
 }): Promise<VerifyRun> {
   const validation = validateJsonSchema(input.op.params, input.params);
   if (!validation.ok) {
@@ -206,7 +210,10 @@ async function runOnce(input: {
   try {
     let substrate: Substrate;
     const relogin = input.relogin?.(engine, () => substrate);
-    substrate = new Substrate(engine, relogin !== undefined ? { relogin } : {});
+    substrate = new Substrate(engine, {
+      ...input.settle,
+      ...(relogin !== undefined ? { relogin } : {}),
+    });
     const baseUrl = input.baseUrl ?? input.map.origins[0] ?? "";
     const firstSetup = input.setup[0];
     const startOp =

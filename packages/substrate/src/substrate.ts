@@ -22,7 +22,11 @@ export type SubstrateView = {
    * requests, or (with none listed) its content was still changing. The view
    * is what the page showed at that point, which may be a loading state.
    */
-  unsettled?: { pending: string[] };
+  unsettled?: {
+    pending: string[];
+    /** The `waitFor` the page never showed, when that is what it ran out on. */
+    waitingFor?: string;
+  };
 };
 
 export type HttpRequest = {
@@ -76,6 +80,12 @@ export type CallOptions = {
    * failure path.
    */
   recovery?: boolean;
+  /**
+   * For `goto` and `act`: what this page shows once it is ready, in place of
+   * the substrate's `waitFor`. A CSS selector, or `text=<words>`; `false` for
+   * none (a sign-in form never shows what the signed-in app does).
+   */
+  waitFor?: string | false;
 };
 
 export type DeltaEntry = {
@@ -148,6 +158,14 @@ export type SubstrateOptions = {
    */
   settleBudgetMs?: number;
   /**
+   * What a ready page shows, for apps whose pages go quiet before their
+   * content arrives: a CSS selector (`main table`, `[data-ready]`), or
+   * `text=<words>` for visible text. A settle waits for it as well as for a
+   * quiet page, up to the budget, and marks the view unsettled when it never
+   * appears. It applies to every page, so pick something every page shows.
+   */
+  waitFor?: string;
+  /**
    * Sign in again when a navigation lands on the sign-in page: the saved
    * session expired, or a single-use refresh token was spent elsewhere. It is
    * the sign-in form, not the path alone, that triggers it (an app whose
@@ -168,6 +186,7 @@ export class Substrate {
   private readonly registry = new RefRegistry();
   private readonly guard: EgressGuard | undefined;
   private readonly settleBudgetMs: number;
+  private readonly waitFor: string | undefined;
   private readonly relogin: SubstrateOptions["relogin"];
   private relogged = false;
   /** The URL the last `goto` asked for, so a settle can tell it landed on sign-in. */
@@ -186,6 +205,7 @@ export class Substrate {
         ? undefined
         : new EgressGuard(options.policy, options.onBlocked, options.resolve);
     this.settleBudgetMs = options.settleBudgetMs ?? 8_000;
+    this.waitFor = options.waitFor;
     this.relogin = options.relogin;
   }
 
@@ -205,15 +225,20 @@ export class Substrate {
    * call is out is not mistaken for the page. Exhaustion is not an error; the
    * caller receives whatever is on the page, marked `unsettled`.
    */
-  async settle(): Promise<SubstrateView> {
+  async settle(waitFor: string | false | undefined = this.waitFor): Promise<SubstrateView> {
     const QUIET_MS = 750;
     const deadline = Date.now() + this.settleBudgetMs;
+    const wanted = waitFor === false ? undefined : waitFor;
     let view = await this.view();
     if (this.settleBudgetMs <= 0) return view;
+    // A selector the page cannot parse fails now, not after a page that
+    // never goes quiet has spent the budget.
+    if (wanted !== undefined) await this.shows(wanted);
 
     let last = "";
     let quietSince: number | undefined;
     let pending: PendingRequest[] = [];
+    let persisted = false;
 
     while (Date.now() < deadline) {
       pending = this.pendingFor(view.snapshot.url);
@@ -225,12 +250,18 @@ export class Substrate {
           // Landed on the sign-in form instead of the page asked for: sign in
           // again once (a url op that settles only on a miss gets here too).
           if (this.intended !== undefined && this.signedOut(view, this.intended)) {
-            const again = await this.signInAgain(this.intended, true);
+            const again = await this.signInAgain(this.intended, true, waitFor);
             if (again !== undefined) return again;
           }
-          // A quiet page is a good moment to keep a rotated session.
-          await this.engine.persistSession?.();
-          return view;
+          // A quiet page is a good moment to keep a rotated session, ready or not.
+          if (!persisted) {
+            await this.engine.persistSession?.();
+            persisted = true;
+          }
+          if (wanted === undefined) return view;
+          // Quiet, but not showing what a ready page shows: keep waiting. Once
+          // it shows, capture again: it may have rendered after this view.
+          if (await this.shows(wanted)) return this.view();
         }
       } else {
         quietSince = undefined;
@@ -243,7 +274,40 @@ export class Substrate {
 
     // What is pending now, for the view taken now, not the previous poll's.
     pending = this.pendingFor(view.snapshot.url);
-    return { ...view, unsettled: { pending: pending.map((request) => request.url) } };
+    const missing = wanted !== undefined && !(await this.shows(wanted));
+    return {
+      ...view,
+      unsettled: {
+        pending: pending.map((request) => request.url),
+        ...(missing ? { waitingFor: wanted } : {}),
+      },
+    };
+  }
+
+  /**
+   * True when the page shows `waitFor`: an element matching a CSS selector,
+   * or `text=<words>` in its visible text. A selector the page cannot parse
+   * throws, rather than waiting out every settle's budget.
+   */
+  private async shows(waitFor: string): Promise<boolean> {
+    const text = waitFor.startsWith("text=") ? waitFor.slice(5) : undefined;
+    const check =
+      text !== undefined
+        ? `(document.body?.innerText ?? "").includes(${JSON.stringify(text)})`
+        : `(() => { try { return document.querySelector(${JSON.stringify(waitFor)}) !== null; } catch { return "invalid"; } })()`;
+    let result: boolean | "invalid";
+    try {
+      result = await this.engine.evaluate<boolean | "invalid">(check);
+    } catch {
+      // Mid-navigation: the next poll asks again.
+      return false;
+    }
+    if (result === "invalid") {
+      throw new Error(
+        `wait for "${waitFor}": not a valid CSS selector (use text=<words> for text)`,
+      );
+    }
+    return result === true;
   }
 
   /**
@@ -356,9 +420,10 @@ export class Substrate {
     await this.engine.navigate(url);
     // settle() may already have signed in again; otherwise check here.
     const settle = options.settle !== false;
-    const view = settle ? await this.settle() : await this.view();
+    const waitFor = options.waitFor === undefined ? this.waitFor : options.waitFor;
+    const view = settle ? await this.settle(waitFor) : await this.view();
     if (!this.signedOut(view, url)) return view;
-    return (await this.signInAgain(url, settle)) ?? view;
+    return (await this.signInAgain(url, settle, waitFor)) ?? view;
   }
 
   /**
@@ -366,7 +431,11 @@ export class Substrate {
    * the sign-in failed (MFA, a captcha, a missing secret): the caller keeps
    * the sign-in page it has, which reports itself as one.
    */
-  private async signInAgain(url: string, settle: boolean): Promise<SubstrateView | undefined> {
+  private async signInAgain(
+    url: string,
+    settle: boolean,
+    waitFor: string | false | undefined = this.waitFor,
+  ): Promise<SubstrateView | undefined> {
     const relogin = this.relogin as NonNullable<SubstrateOptions["relogin"]>;
     this.relogged = true;
     // A read-only browser must let the sign-in's own POST through, and what
@@ -382,7 +451,7 @@ export class Substrate {
     }
     await this.engine.persistSession?.();
     await this.engine.navigate(url);
-    return settle ? this.settle() : this.view();
+    return settle ? this.settle(waitFor) : this.view();
   }
 
   /** The navigation meant for `url` ended on the sign-in form instead. */
@@ -588,7 +657,9 @@ export class Substrate {
       // Quiescence: the settled view is also the delta baseline, and its doc
       // epoch is authoritative — a dispatch that navigated may still be
       // hydrating when the engine resolves.
-      const settled = await this.settle();
+      const settled = await this.settle(
+        options.waitFor === undefined ? this.waitFor : options.waitFor,
+      );
       const snapshot = settled.snapshot;
       const refs = settled.refs;
 

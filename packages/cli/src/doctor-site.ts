@@ -21,6 +21,9 @@ export type SiteDoctorInput = {
   policiesDir: string;
   chrome?: string;
   headless?: boolean;
+  /** How long the page gets to settle, in ms, and what a ready page shows. */
+  settleMs?: number;
+  waitFor?: string;
   /** Flags the next `map build` needs to build what was checked (`--site`, `--config`). */
   buildFlags?: string[];
 };
@@ -225,13 +228,21 @@ function checkPage(view: SubstrateView, recipe: AuthRecipe | undefined): DoctorC
   const clickable = snapshot.clickable ?? 0;
   const counts = `${controls} control${controls === 1 ? "" : "s"}, ${clickable} clickable element${clickable === 1 ? "" : "s"} in the DOM`;
 
+  if (view.unsettled?.waitingFor !== undefined) {
+    return {
+      name: "page",
+      status: "warn",
+      detail: `${where}: ${counts}; never showed ${view.unsettled.waitingFor} (the wait-for)`,
+      fix: "check the selector on the loaded page, or raise settleMs in .portolan/config.json",
+    };
+  }
   if (view.unsettled !== undefined) {
     const pending = view.unsettled.pending.map(pathOf);
     return {
       name: "page",
       status: "warn",
       detail: `${where}: ${counts}; still loading after the settle budget${pending.length > 0 ? `, waiting on ${pending.slice(0, 3).join(", ")}` : ""}`,
-      fix: "a page that never settles is captured mid-load; a request that never ends (a poll, a stream) holds it",
+      fix: "the page is captured mid-load; raise settleMs in .portolan/config.json, or set waitFor to an element a ready page shows",
     };
   }
   if (snapshot.domFallback !== undefined) {
@@ -292,6 +303,8 @@ async function loadSite(input: SiteDoctorInput): Promise<SiteLoad> {
     ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
     ...(input.chrome !== undefined ? { chrome: input.chrome } : {}),
     ...(input.headless !== undefined ? { headless: input.headless } : {}),
+    ...(input.settleMs !== undefined ? { settleMs: input.settleMs } : {}),
+    ...(input.waitFor !== undefined ? { waitFor: input.waitFor } : {}),
     ...(input.storageState !== undefined && existsSync(input.storageState)
       ? { storageState: input.storageState }
       : {}),

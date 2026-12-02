@@ -230,6 +230,23 @@ describe.skipIf(!ENABLED)("settle on a signed-in SPA (#196)", () => {
     expect(names(view)).toContain("New Title");
   }, 60_000);
 
+  it("waits for a wait-for in the real page, and says when it never shows", async () => {
+    const { engine, substrate } = await open();
+    await signIn(substrate, base);
+
+    const ready = await substrate.goto(`${base}/titles`, { waitFor: "text=Title 6" });
+    expect(ready.unsettled).toBeUndefined();
+    expect(names(ready)).toContain("Actions for Title 6");
+
+    // A CSS selector, through the substrate's own option, on a short budget.
+    const strict = new Substrate(engine, { settleBudgetMs: 2_000, waitFor: "#never-rendered" });
+    const missing = await strict.goto(`${base}/reviews`);
+    expect(missing.unsettled?.waitingFor).toBe("#never-rendered");
+
+    const invalid = new Substrate(engine, { waitFor: "button:has-text(Save)" });
+    await expect(invalid.goto(`${base}/titles`)).rejects.toThrow("not a valid CSS selector");
+  }, 40_000);
+
   it("says a signed-out page ended on sign-in", async () => {
     const { substrate } = await open();
     const view = await substrate.goto(`${base}/titles`);

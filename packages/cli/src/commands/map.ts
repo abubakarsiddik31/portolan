@@ -85,6 +85,10 @@ export type MapBuildInput = {
   policiesDir?: string;
   /** Playwright storage state for pages behind auth. */
   storageState?: string;
+  /** How long a page gets to go quiet, in ms. Default 8000. */
+  settleMs?: number;
+  /** What a ready page shows: a CSS selector, or `text=<words>`. */
+  waitFor?: string;
   /** Extra patterns for capabilities that must never be auto-run. */
   exclude?: string[];
   /** JSON object: op name to the read op that proves a recorded write. */
@@ -401,8 +405,16 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
 
     if (existing !== undefined) {
       const seen = new Set(draft.proposals.map((proposal) => proposal.op.name));
+      // The crawl does not propose a link to a state the map already opens,
+      // but it records the link: an open op whose target is still linked was seen.
+      const linked = new Set(
+        (discovery?.surface ?? []).flatMap((action) =>
+          action.kind === "link" && action.target !== undefined ? [action.target] : [],
+        ),
+      );
       for (const op of existing.ops) {
         if (seen.has(op.name)) continue;
+        if (op.effect === "read" && op.to.some((state) => linked.has(state))) continue;
         draft.tasks.push({
           id: `task_${draft.tasks.length + 1}`,
           kind: "restore_op",
@@ -638,6 +650,14 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
             ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
             ...(recipe !== undefined
               ? { relogin: (engine, substrate) => reloginFor(recipe, engine, substrate) }
+              : {}),
+            ...(input.settleMs !== undefined || input.waitFor !== undefined
+              ? {
+                  settle: {
+                    ...(input.settleMs !== undefined ? { settleBudgetMs: input.settleMs } : {}),
+                    ...(input.waitFor !== undefined ? { waitFor: input.waitFor } : {}),
+                  },
+                }
               : {}),
             headless: input.headless ?? true,
           });
@@ -1043,7 +1063,15 @@ export function seedPolicy(
 export async function launchSubstrate(
   input: Pick<
     MapBuildInput,
-    "site" | "policiesDir" | "url" | "baseUrl" | "chrome" | "headless" | "storageState"
+    | "site"
+    | "policiesDir"
+    | "url"
+    | "baseUrl"
+    | "chrome"
+    | "headless"
+    | "storageState"
+    | "settleMs"
+    | "waitFor"
   > & {
     /** Refuse the writes an action causes, and remember them (see `blockedWrites`). */
     readOnly?: boolean | "actions";
@@ -1075,6 +1103,8 @@ export async function launchSubstrate(
   substrate = new Substrate(engine, {
     ...(policy !== undefined ? { policy } : {}),
     ...(relogin !== undefined ? { relogin } : {}),
+    ...(input.settleMs !== undefined ? { settleBudgetMs: input.settleMs } : {}),
+    ...(input.waitFor !== undefined ? { waitFor: input.waitFor } : {}),
   });
 
   return { substrate, close: () => engine.close() };

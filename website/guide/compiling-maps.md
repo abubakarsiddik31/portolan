@@ -88,6 +88,24 @@ APP_USER=ada APP_PASSWORD=... portolan auth login \
   token refresh still in flight has landed, and `http` ops run without a page save a
   cookie the response rotates. The next run starts signed in.
 
+### Pages that load slowly
+
+Portolan captures a page once it is quiet: the tree has stopped changing and none of its
+own data or code requests are out. A page still loading when the 8-second budget runs out
+is reported (`warning: page still loading on /titles: waiting on /api/titles`). For an app
+that is just slow, raise the budget; for one that goes quiet before its content arrives,
+name what a ready page shows:
+
+```bash
+portolan map build --url http://localhost:3000 --settle-ms 15000
+portolan map build --url http://localhost:3000 --wait-for "main table"   # or text=Titles
+```
+
+Put them in `.portolan/config.json` as `settleMs` and `waitFor` to apply them to every
+command, `map record` and the MCP runtime included. A `waitFor` applies to every page, so
+pick something every page shows; a page that never shows it is reported, and an invalid
+selector fails at once. `doctor --site` checks one page with the same settings.
+
 ## Update the map when the app changes
 
 ```bash

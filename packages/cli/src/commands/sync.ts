@@ -222,6 +222,14 @@ async function recheckExisting(
       ...(owned !== undefined ? { browser: owned } : {}),
       ...(input.chrome !== undefined ? { executablePath: input.chrome } : {}),
       ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
+      ...(input.settleMs !== undefined || input.waitFor !== undefined
+        ? {
+            settle: {
+              ...(input.settleMs !== undefined ? { settleBudgetMs: input.settleMs } : {}),
+              ...(input.waitFor !== undefined ? { waitFor: input.waitFor } : {}),
+            },
+          }
+        : {}),
       headless: input.headless ?? true,
     });
 
@@ -277,6 +285,8 @@ function pick(input: SyncInput) {
     ...(input.chrome !== undefined ? { chrome: input.chrome } : {}),
     ...(input.headless !== undefined ? { headless: input.headless } : {}),
     ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
+    ...(input.settleMs !== undefined ? { settleMs: input.settleMs } : {}),
+    ...(input.waitFor !== undefined ? { waitFor: input.waitFor } : {}),
   };
 }
 

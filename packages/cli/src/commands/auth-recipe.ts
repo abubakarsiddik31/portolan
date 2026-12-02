@@ -119,7 +119,8 @@ export async function replayRecipe(
   const fills = recipe.fills ?? [];
   if (fills.length === 0) throw new Error("the recipe has no --fill and no --script");
 
-  let view = await substrate.goto(recipe.url);
+  // The sign-in form never shows what a ready app page does: no wait-for here.
+  let view = await substrate.goto(recipe.url, { waitFor: false });
   const loginPath = new URL(view.snapshot.url).pathname;
   const used = new Set<string>();
 
@@ -164,13 +165,13 @@ export async function replayRecipe(
   const buttonRef = view.refs.byNode.get(button.nodeId)?.ref;
   if (buttonRef === undefined) throw new Error("the submit button has no ref");
 
-  const submitted = await substrate.act({ ref: buttonRef, do: "click" });
+  const submitted = await substrate.act({ ref: buttonRef, do: "click" }, { waitFor: false });
   if (!submitted.ok) throw new Error(`could not submit: ${submitted.code}`);
 
-  let after = await substrate.settle();
+  let after = await substrate.settle(false);
   if (recipe.wait_for !== undefined) {
     await waitForSignedIn(recipe, engine);
-    after = await substrate.settle();
+    after = await substrate.settle(false);
   }
   // Still on the sign-in page with the fields in front of you means it did not
   // take: a label with no accessible name must not hide that.

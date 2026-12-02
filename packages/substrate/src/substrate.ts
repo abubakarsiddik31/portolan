@@ -81,10 +81,11 @@ export type CallOptions = {
    */
   recovery?: boolean;
   /**
-   * For `goto`: what this page shows once it is ready, in place of the
-   * substrate's `waitFor`. A CSS selector, or `text=<words>`.
+   * For `goto` and `act`: what this page shows once it is ready, in place of
+   * the substrate's `waitFor`. A CSS selector, or `text=<words>`; `false` for
+   * none (a sign-in form never shows what the signed-in app does).
    */
-  waitFor?: string;
+  waitFor?: string | false;
 };
 
 export type DeltaEntry = {
@@ -224,15 +225,20 @@ export class Substrate {
    * call is out is not mistaken for the page. Exhaustion is not an error; the
    * caller receives whatever is on the page, marked `unsettled`.
    */
-  async settle(waitFor: string | undefined = this.waitFor): Promise<SubstrateView> {
+  async settle(waitFor: string | false | undefined = this.waitFor): Promise<SubstrateView> {
     const QUIET_MS = 750;
     const deadline = Date.now() + this.settleBudgetMs;
+    const wanted = waitFor === false ? undefined : waitFor;
     let view = await this.view();
     if (this.settleBudgetMs <= 0) return view;
+    // A selector the page cannot parse fails now, not after a page that
+    // never goes quiet has spent the budget.
+    if (wanted !== undefined) await this.shows(wanted);
 
     let last = "";
     let quietSince: number | undefined;
     let pending: PendingRequest[] = [];
+    let persisted = false;
 
     while (Date.now() < deadline) {
       pending = this.pendingFor(view.snapshot.url);
@@ -247,12 +253,15 @@ export class Substrate {
             const again = await this.signInAgain(this.intended, true, waitFor);
             if (again !== undefined) return again;
           }
-          // Quiet, but not showing what a ready page shows: keep waiting.
-          if (waitFor === undefined || (await this.shows(waitFor))) {
-            // A quiet page is a good moment to keep a rotated session.
+          // A quiet page is a good moment to keep a rotated session, ready or not.
+          if (!persisted) {
             await this.engine.persistSession?.();
-            return view;
+            persisted = true;
           }
+          if (wanted === undefined) return view;
+          // Quiet, but not showing what a ready page shows: keep waiting. Once
+          // it shows, capture again: it may have rendered after this view.
+          if (await this.shows(wanted)) return this.view();
         }
       } else {
         quietSince = undefined;
@@ -265,12 +274,12 @@ export class Substrate {
 
     // What is pending now, for the view taken now, not the previous poll's.
     pending = this.pendingFor(view.snapshot.url);
-    const missing = waitFor !== undefined && !(await this.shows(waitFor));
+    const missing = wanted !== undefined && !(await this.shows(wanted));
     return {
       ...view,
       unsettled: {
         pending: pending.map((request) => request.url),
-        ...(missing ? { waitingFor: waitFor } : {}),
+        ...(missing ? { waitingFor: wanted } : {}),
       },
     };
   }
@@ -411,7 +420,7 @@ export class Substrate {
     await this.engine.navigate(url);
     // settle() may already have signed in again; otherwise check here.
     const settle = options.settle !== false;
-    const waitFor = options.waitFor ?? this.waitFor;
+    const waitFor = options.waitFor === undefined ? this.waitFor : options.waitFor;
     const view = settle ? await this.settle(waitFor) : await this.view();
     if (!this.signedOut(view, url)) return view;
     return (await this.signInAgain(url, settle, waitFor)) ?? view;
@@ -425,7 +434,7 @@ export class Substrate {
   private async signInAgain(
     url: string,
     settle: boolean,
-    waitFor: string | undefined = this.waitFor,
+    waitFor: string | false | undefined = this.waitFor,
   ): Promise<SubstrateView | undefined> {
     const relogin = this.relogin as NonNullable<SubstrateOptions["relogin"]>;
     this.relogged = true;
@@ -648,7 +657,9 @@ export class Substrate {
       // Quiescence: the settled view is also the delta baseline, and its doc
       // epoch is authoritative — a dispatch that navigated may still be
       // hydrating when the engine resolves.
-      const settled = await this.settle();
+      const settled = await this.settle(
+        options.waitFor === undefined ? this.waitFor : options.waitFor,
+      );
       const snapshot = settled.snapshot;
       const refs = settled.refs;
 

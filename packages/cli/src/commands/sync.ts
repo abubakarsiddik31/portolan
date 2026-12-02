@@ -222,6 +222,14 @@ async function recheckExisting(
       ...(owned !== undefined ? { browser: owned } : {}),
       ...(input.chrome !== undefined ? { executablePath: input.chrome } : {}),
       ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
+      ...(input.settleMs !== undefined || input.waitFor !== undefined
+        ? {
+            settle: {
+              ...(input.settleMs !== undefined ? { settleBudgetMs: input.settleMs } : {}),
+              ...(input.waitFor !== undefined ? { waitFor: input.waitFor } : {}),
+            },
+          }
+        : {}),
       headless: input.headless ?? true,
     });
 

@@ -876,6 +876,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
                 ...(stringFlag(args, "storage-state") !== undefined
                   ? ["--storage-state", stringFlag(args, "storage-state") as string]
                   : []),
+                ...(stringFlag(args, "wait-for") !== undefined
+                  ? ["--wait-for", JSON.stringify(stringFlag(args, "wait-for"))]
+                  : []),
+                ...(numberFlag(args, "settle-ms") !== undefined
+                  ? ["--settle-ms", String(numberFlag(args, "settle-ms"))]
+                  : []),
               ],
             },
             { log: err },

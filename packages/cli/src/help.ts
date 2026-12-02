@@ -77,12 +77,13 @@ Options (login):
                          shows; without it a terminal asks you to press Enter, and
                          elsewhere the URL must leave the page the start URL landed on
   --timeout-ms <n>       how long to wait for a person to sign in (default 300000)
+  --chrome <path>        Chrome binary
+${CONFIG_FLAG}
 
 Options (refresh):
   --out <file>           the session to replace (or --env/--profile)
   --wait-for <path|css>  signed in once this path or element shows; saved in the recipe
   --chrome <path>        Chrome binary
-${CONFIG_FLAG}
 
 A recipe is saved beside the session as <file>.recipe.json (env var names only).
 map build and verify with that --storage-state refresh the session once and retry

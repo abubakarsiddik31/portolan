@@ -745,7 +745,10 @@ describe("mcp surface", () => {
         urls.push(url);
         waits.push(options?.waitFor);
         snapshot = { ...snapshot, v: snapshot.v + 1, url };
-        return view();
+        // A wait-for named "#never" is never shown.
+        return options?.waitFor === "#never"
+          ? { ...view(), unsettled: { pending: [], waitingFor: "#never" } }
+          : view();
       },
       act: async () => ({
         ok: true,
@@ -814,9 +817,17 @@ describe("mcp surface", () => {
           wait_for: "main table",
         },
       });
-      await extra.client.callTool({ name: "view", arguments: {} });
+      const shown = textOf(await extra.client.callTool({ name: "view", arguments: {} }));
       expect(urls).toEqual(["https://app.herbie.dev/titles"]);
       expect(waits).toEqual(["main table"]);
+      expect(shown).not.toContain("not ready");
+
+      await extra.client.callTool({
+        name: "open_url",
+        arguments: { url: "https://app.herbie.dev/slow", intent: "list", wait_for: "#never" },
+      });
+      const notReady = textOf(await extra.client.callTool({ name: "view", arguments: {} }));
+      expect(notReady).toContain("not ready: the page never showed #never (wait_for)");
     } finally {
       await extra.client.close();
       await extra.server.close();

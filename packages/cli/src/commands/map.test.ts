@@ -1031,6 +1031,35 @@ describe("build journal", () => {
   });
 });
 
+describe("map build --wait-for", () => {
+  it("verifies on pages settled the way the crawl settled them", async () => {
+    const dir = tempDir();
+    const settles: unknown[] = [];
+    await runMapBuild(
+      {
+        site: "app",
+        mapsDir: join(dir, "maps"),
+        url: "http://app.test/",
+        verify: true,
+        verifyWrites: false,
+        publish: false,
+        appVersion: "b1",
+        settleMs: 15000,
+        waitFor: "main table",
+      },
+      {
+        substrate,
+        verify: async (options) => {
+          settles.push(options.settle);
+          return verify(options);
+        },
+      },
+    );
+    expect(settles.length).toBeGreaterThan(0);
+    expect(settles[0]).toEqual({ settleBudgetMs: 15000, waitFor: "main table" });
+  });
+});
+
 describe("crawlNotes", () => {
   it("says when the crawl landed somewhere other than --url", () => {
     expect(

@@ -643,6 +643,14 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
             ...(recipe !== undefined
               ? { relogin: (engine, substrate) => reloginFor(recipe, engine, substrate) }
               : {}),
+            ...(input.settleMs !== undefined || input.waitFor !== undefined
+              ? {
+                  settle: {
+                    ...(input.settleMs !== undefined ? { settleBudgetMs: input.settleMs } : {}),
+                    ...(input.waitFor !== undefined ? { waitFor: input.waitFor } : {}),
+                  },
+                }
+              : {}),
             headless: input.headless ?? true,
           });
         } catch (error) {

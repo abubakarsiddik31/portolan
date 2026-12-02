@@ -1,7 +1,13 @@
 import type { Impl, OpDef, SiteMap } from "@abubakarsiddiik/protocol";
 import { validateJsonSchema } from "@abubakarsiddiik/protocol";
 import { checkPost, runHttpOp, runUiOp, runUrlOp } from "@abubakarsiddiik/runtime";
-import { BrowserHandle, findChrome, PlaywrightEngine, Substrate } from "@abubakarsiddiik/substrate";
+import {
+  BrowserHandle,
+  findChrome,
+  PlaywrightEngine,
+  Substrate,
+  type SubstrateOptions,
+} from "@abubakarsiddiik/substrate";
 
 import { pool } from "./pool.js";
 
@@ -47,6 +53,14 @@ export type VerifyOptions = {
   setup?: Array<{ op: string; params: Record<string, unknown> }>;
   /** Playwright storage state for pages behind auth. */
   storageState?: string;
+  /**
+   * Sign in again when a run lands on the sign-in form (see the substrate's
+   * `relogin`). Built per run from that run's engine and substrate.
+   */
+  relogin?: (
+    engine: PlaywrightEngine,
+    substrate: () => Substrate,
+  ) => SubstrateOptions["relogin"] | undefined;
   /**
    * A browser to open each run's context in. Without it, one is launched for
    * this call. Pass one to share a single Chrome across many ops.
@@ -125,6 +139,7 @@ export async function verifyOp(options: VerifyOptions): Promise<VerifyReport> {
           setup: options.setup ?? [],
           ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
           ...(options.storageState !== undefined ? { storageState: options.storageState } : {}),
+          ...(options.relogin !== undefined ? { relogin: options.relogin } : {}),
         }),
       );
 
@@ -171,6 +186,7 @@ async function runOnce(input: {
   baseUrl?: string;
   setup: Array<{ op: string; params: Record<string, unknown> }>;
   storageState?: string;
+  relogin?: VerifyOptions["relogin"];
 }): Promise<VerifyRun> {
   const validation = validateJsonSchema(input.op.params, input.params);
   if (!validation.ok) {
@@ -188,7 +204,9 @@ async function runOnce(input: {
   });
 
   try {
-    const substrate = new Substrate(engine);
+    let substrate: Substrate;
+    const relogin = input.relogin?.(engine, () => substrate);
+    substrate = new Substrate(engine, relogin !== undefined ? { relogin } : {});
     const baseUrl = input.baseUrl ?? input.map.origins[0] ?? "";
     const firstSetup = input.setup[0];
     const startOp =

@@ -1,5 +1,8 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   emptyReason,
@@ -198,6 +201,33 @@ describe.skipIf(!ENABLED)("settle on a signed-in SPA (#196)", () => {
     await substrate.act({ ref: refFor(again, "button", "New Title"), do: "click" });
     expect(app?.spa.writes.length).toBe(writesBefore + 1);
     substrate.allowWrites(false);
+  }, 60_000);
+
+  it("keeps a working session when it closes while a token refresh is in flight", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "portolan-session-"));
+    const file = join(dir, "auth.json");
+    const first = await PlaywrightEngine.launch({ executablePath: CHROME as string });
+    await signIn(new Substrate(first), base);
+    writeFileSync(file, JSON.stringify(await first.storageState()));
+    await first.close();
+
+    // Open a page and close at once: its refresh call is still out. Saving
+    // before it lands would keep a token the server has already spent.
+    const second = await PlaywrightEngine.launch({
+      executablePath: CHROME as string,
+      storageState: file,
+    });
+    await second.navigate(`${base}/titles`);
+    await second.close();
+
+    const third = await PlaywrightEngine.launch({
+      executablePath: CHROME as string,
+      storageState: file,
+    });
+    engines.push(third);
+    const view = await new Substrate(third).goto(`${base}/titles`);
+    expect(new URL(view.snapshot.url).pathname).toBe("/titles");
+    expect(names(view)).toContain("New Title");
   }, 60_000);
 
   it("says a signed-out page ended on sign-in", async () => {

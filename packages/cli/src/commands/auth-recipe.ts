@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-import type { PlaywrightEngine, Substrate, SubstrateView } from "@abubakarsiddiik/substrate";
+import type {
+  PlaywrightEngine,
+  Substrate,
+  SubstrateOptions,
+  SubstrateView,
+} from "@abubakarsiddiik/substrate";
 
 /** How to sign in without a person. Holds env var names, never values. */
 export type AuthRecipe = {
@@ -11,7 +16,41 @@ export type AuthRecipe = {
   submit?: string;
   /** A module whose default export is `async (page) => void` that signs in. */
   script?: string;
+  /** What signed in looks like: a path the URL reaches, or a CSS selector. */
+  wait_for?: string;
+  /**
+   * The app rotates its refresh token on every use (a single-use cookie), seen
+   * when signing in. Verification then runs one browser at a time, since
+   * parallel browsers from one saved session would spend each other's token.
+   */
+  rotating?: boolean;
 };
+
+/**
+ * Sign in again on this substrate when a navigation lands on the sign-in
+ * form. The substrate is passed by a getter, since it is built with this.
+ */
+export function reloginFor(
+  recipe: AuthRecipe,
+  engine: PlaywrightEngine,
+  substrate: () => Substrate,
+  env: NodeJS.ProcessEnv = process.env,
+): NonNullable<SubstrateOptions["relogin"]> | undefined {
+  if (recipe.fills === undefined || recipe.fills.length === 0) {
+    return recipe.script === undefined
+      ? undefined
+      : {
+          loginPath: new URL(recipe.url).pathname,
+          fields: [],
+          replay: () => replayRecipe(recipe, engine, substrate(), env),
+        };
+  }
+  return {
+    loginPath: new URL(recipe.url).pathname,
+    fields: recipe.fills.map((fill) => fill.name),
+    replay: () => replayRecipe(recipe, engine, substrate(), env),
+  };
+}
 
 const SUBMIT_LIKE = /^(sign ?in|log ?in|submit|continue|next)\b/i;
 const TEXT_ROLES = new Set(["textbox", "searchbox", "combobox"]);
@@ -117,7 +156,26 @@ export async function replayRecipe(
   const submitted = await substrate.act({ ref: buttonRef, do: "click" });
   if (!submitted.ok) throw new Error(`could not submit: ${submitted.code}`);
 
-  const after = await substrate.settle();
+  let after = await substrate.settle();
+  if (recipe.wait_for !== undefined) {
+    const waitFor = recipe.wait_for;
+    const reached = async () => {
+      if (waitFor.startsWith("/")) {
+        const path = new URL(engine.url()).pathname;
+        const trim = (value: string) => (value.length > 1 ? value.replace(/\/+$/, "") : value);
+        return trim(path) === trim(waitFor);
+      }
+      return engine.withPage(async (page) => (await page.$(waitFor)) !== null).catch(() => false);
+    };
+    const deadline = Date.now() + 30_000;
+    while (!(await reached()) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    if (!(await reached())) {
+      throw new Error(`sign-in did not reach ${waitFor} within 30s`);
+    }
+    after = await substrate.settle();
+  }
   // Still on the sign-in page with the fields in front of you means it did not
   // take: a label with no accessible name must not hide that.
   const fieldsLeft = after.snapshot.nodes.filter(

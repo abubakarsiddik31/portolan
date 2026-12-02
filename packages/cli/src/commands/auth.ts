@@ -51,6 +51,8 @@ export type AuthLoginDeps = {
 
 export type AuthLoginResult = {
   out: string;
+  /** The app rotates its refresh token; builds verify one browser at a time. */
+  rotating?: boolean;
 };
 
 /**
@@ -87,15 +89,25 @@ export async function runAuthLogin(
 
   try {
     if (input.recipe !== undefined) {
-      await replayRecipe(
-        input.recipe,
-        engine,
-        deps.substrateFor?.(engine) ?? new Substrate(engine),
-      );
+      const substrate = deps.substrateFor?.(engine) ?? new Substrate(engine);
+      await replayRecipe(input.recipe, engine, substrate);
+      const before = httpOnlyCookies(await engine.storageState());
       await saveSession(engine, out);
-      writeSessionFile(recipePath(out), JSON.stringify(input.recipe, null, 2));
-      log(`saved storage state to ${out}`);
-      return { out };
+
+      // Load the signed-in page once more: an app that rotates its refresh
+      // token sets a new HttpOnly cookie on every load. Builds then verify one
+      // browser at a time, and the session saved is the one after the reload.
+      const rotating = await rotates(engine, substrate, before);
+      if (rotating) await saveSession(engine, out);
+      const { rotating: _was, ...recipe } = input.recipe;
+      writeSessionFile(
+        recipePath(out),
+        JSON.stringify({ ...recipe, ...(rotating ? { rotating: true } : {}) }, null, 2),
+      );
+      log(
+        `saved storage state to ${out}${rotating ? " (the app rotates its refresh token; builds verify one browser at a time)" : ""}`,
+      );
+      return { out, ...(rotating ? { rotating: true } : {}) };
     }
 
     const start = new URL(input.url);
@@ -172,6 +184,37 @@ export async function runAuthRefresh(
     },
     deps,
   );
+}
+
+/** HttpOnly cookie values by name and path: where a refresh token lives. */
+function httpOnlyCookies(state: unknown): Map<string, string> {
+  const cookies =
+    (
+      state as {
+        cookies?: Array<{ name: string; path?: string; value: string; httpOnly?: boolean }>;
+      }
+    ).cookies ?? [];
+  return new Map(
+    cookies
+      .filter((cookie) => cookie.httpOnly === true)
+      .map((cookie) => [`${cookie.name}\u0000${cookie.path ?? "/"}`, cookie.value]),
+  );
+}
+
+/** True when reloading the signed-in page changed an HttpOnly cookie's value. */
+async function rotates(
+  engine: PlaywrightEngine,
+  substrate: Substrate,
+  before: Map<string, string>,
+): Promise<boolean> {
+  if (before.size === 0) return false;
+  try {
+    await substrate.goto(engine.url());
+    const after = httpOnlyCookies(await engine.storageState());
+    return [...before].some(([key, value]) => after.has(key) && after.get(key) !== value);
+  } catch {
+    return false;
+  }
 }
 
 /** Save the browser's session, refusing one that holds nothing to sign in with. */

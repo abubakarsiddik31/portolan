@@ -164,3 +164,36 @@ describe("sessionTransport", () => {
     expect(result).toMatchObject({ ok: true, status: 201 });
   });
 });
+
+describe("sessionTransport and Set-Cookie", () => {
+  it("applies a rotated cookie to the next request and hands it back to be saved", async () => {
+    let calls = 0;
+    const sent: string[] = [];
+    const fake = (async (_url: string, init: RequestInit) => {
+      calls += 1;
+      sent.push(String((init.headers as Record<string, string>).cookie ?? ""));
+      return new Response("{}", {
+        status: 200,
+        headers: [["set-cookie", `rt=r${calls}; Path=/; HttpOnly; Max-Age=3600`]],
+      });
+    }) as unknown as typeof fetch;
+    const state: StorageState = {
+      cookies: [{ name: "rt", value: "r0", domain: "app.test", path: "/" }],
+      origins: [],
+    };
+    const saved: Array<Array<{ name: string; value: string }>> = [];
+    const transport = sessionTransport({
+      state,
+      pageOrigin: "https://app.test",
+      fetchImpl: fake,
+      onCookies: (cookies) => saved.push(cookies),
+    });
+
+    await transport.fetch({ method: "POST", url: "https://app.test/api/refresh" });
+    await transport.fetch({ method: "POST", url: "https://app.test/api/refresh" });
+
+    expect(sent).toEqual(["rt=r0", "rt=r1"]);
+    expect(saved.map((cookies) => cookies[0]?.value)).toEqual(["r1", "r2"]);
+    expect(saved[0]?.[0]).toMatchObject({ name: "rt", domain: "app.test", path: "/" });
+  });
+});

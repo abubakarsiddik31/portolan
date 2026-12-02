@@ -147,12 +147,29 @@ export type SubstrateOptions = {
    * early once the document is stable, so a quiet page pays little.
    */
   settleBudgetMs?: number;
+  /**
+   * Sign in again when a navigation lands on the sign-in page: the saved
+   * session expired, or a single-use refresh token was spent elsewhere. It is
+   * the sign-in form, not the path alone, that triggers it (an app whose
+   * sign-in lives at "/" would otherwise loop), and it runs once per substrate
+   * so a sign-in that keeps failing (MFA, a captcha) is reported, not retried.
+   */
+  relogin?: {
+    /** The sign-in page's path. */
+    loginPath: string;
+    /** Field labels the sign-in form shows, e.g. ["Email", "Password"]. */
+    fields: string[];
+    /** Sign in on this substrate's page. */
+    replay: () => Promise<void>;
+  };
 };
 
 export class Substrate {
   private readonly registry = new RefRegistry();
   private readonly guard: EgressGuard | undefined;
   private readonly settleBudgetMs: number;
+  private readonly relogin: SubstrateOptions["relogin"];
+  private relogged = false;
   private current: RefMap | undefined;
   private last: Snapshot | undefined;
 
@@ -165,6 +182,7 @@ export class Substrate {
         ? undefined
         : new EgressGuard(options.policy, options.onBlocked, options.resolve);
     this.settleBudgetMs = options.settleBudgetMs ?? 8_000;
+    this.relogin = options.relogin;
   }
 
   /**
@@ -199,7 +217,11 @@ export class Substrate {
 
       if (fingerprint === last && pending.length === 0) {
         quietSince ??= Date.now();
-        if (Date.now() - quietSince >= QUIET_MS) return view;
+        if (Date.now() - quietSince >= QUIET_MS) {
+          // A quiet page is a good moment to keep a rotated session.
+          await this.engine.persistSession?.();
+          return view;
+        }
       } else {
         quietSince = undefined;
         last = fingerprint;
@@ -320,7 +342,37 @@ export class Substrate {
   async goto(url: string, options: CallOptions = {}): Promise<SubstrateView> {
     await this.guard?.checkResolved(url, "GET");
     await this.engine.navigate(url);
+    const view = options.settle === false ? await this.view() : await this.settle();
+    if (!this.signedOut(view, url)) return view;
+
+    this.relogged = true;
+    await (this.relogin as NonNullable<SubstrateOptions["relogin"]>).replay();
+    await this.engine.persistSession?.();
+    await this.engine.navigate(url);
     return options.settle === false ? this.view() : this.settle();
+  }
+
+  /** The navigation meant for `url` ended on the sign-in form instead. */
+  private signedOut(view: SubstrateView, url: string): boolean {
+    const relogin = this.relogin;
+    if (relogin === undefined || this.relogged) return false;
+    const path = (value: string) => {
+      try {
+        const pathname = new URL(value).pathname;
+        return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+      } catch {
+        return value;
+      }
+    };
+    const loginPath =
+      relogin.loginPath.length > 1 ? relogin.loginPath.replace(/\/+$/, "") : relogin.loginPath;
+    if (path(url) === loginPath || path(view.snapshot.url) !== loginPath) return false;
+    const labels = view.snapshot.nodes
+      .filter((node) => node.visible && FIELD_ROLES.has(node.role))
+      .map((node) => node.name.toLowerCase());
+    return relogin.fields.every((field) =>
+      labels.some((label) => label === field.toLowerCase() || label.includes(field.toLowerCase())),
+    );
   }
 
   /** The API calls the page made since the last call, for building an endpoint inventory. */
@@ -703,3 +755,6 @@ function siteOf(url: string): string | undefined {
   const labels = hostname.split(".");
   return labels.length <= 2 ? hostname : labels.slice(-2).join(".");
 }
+
+/** Roles a sign-in form's fields have. */
+const FIELD_ROLES = new Set(["textbox", "searchbox", "combobox"]);

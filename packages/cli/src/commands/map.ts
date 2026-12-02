@@ -52,7 +52,7 @@ import {
 } from "@abubakarsiddiik/substrate";
 
 import { readRecipe, runAuthRefresh } from "./auth.js";
-import { looksLikeAuthFailure, sessionExpiry } from "./auth-recipe.js";
+import { looksLikeAuthFailure, reloginFor, sessionExpiry } from "./auth-recipe.js";
 import { appendBuild, type BuildEntry } from "./journal.js";
 import { paramSetsFor } from "./param-sets.js";
 import { riskOf } from "./risk.js";
@@ -587,6 +587,7 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
         jobs.push({ proposal, sets, setup: setupFor(draft, proposal) });
       }
 
+      const recipe = input.storageState === undefined ? undefined : readRecipe(input.storageState);
       const executablePath = input.chrome ?? findChrome();
       if (jobs.length > 0 && deps.verify === undefined && executablePath !== undefined) {
         verifyBrowser = await BrowserHandle.launch({
@@ -635,6 +636,9 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
             ...(verifyBrowser !== undefined ? { browser: verifyBrowser } : {}),
             ...(input.chrome !== undefined ? { executablePath: input.chrome } : {}),
             ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
+            ...(recipe !== undefined
+              ? { relogin: (engine, substrate) => reloginFor(recipe, engine, substrate) }
+              : {}),
             headless: input.headless ?? true,
           });
         } catch (error) {
@@ -676,7 +680,11 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
       // two runs never race on the same data.
       const done = new Map<string, VerifyReport>();
       const reads = jobs.filter((job) => job.proposal.op.effect === "read");
-      await pool(reads, input.concurrency ?? DEFAULT_CONCURRENCY, async (job) => {
+      // Browsers opened from one saved session that rotates its refresh token
+      // would spend each other's token; such a site verifies one at a time.
+      const concurrency =
+        recipe?.rotating === true ? 1 : (input.concurrency ?? DEFAULT_CONCURRENCY);
+      await pool(reads, concurrency, async (job) => {
         done.set(job.proposal.op.name, await run(job));
       });
       for (const job of jobs.filter((candidate) => !reads.includes(candidate))) {
@@ -1060,10 +1068,16 @@ export async function launchSubstrate(
     input.url ?? input.baseUrl,
   );
 
-  return {
-    substrate: new Substrate(engine, policy !== undefined ? { policy } : {}),
-    close: () => engine.close(),
-  };
+  // A crawl or a record run that lands on the sign-in form signs in again.
+  const recipe = input.storageState === undefined ? undefined : readRecipe(input.storageState);
+  let substrate: Substrate;
+  const relogin = recipe === undefined ? undefined : reloginFor(recipe, engine, () => substrate);
+  substrate = new Substrate(engine, {
+    ...(policy !== undefined ? { policy } : {}),
+    ...(relogin !== undefined ? { relogin } : {}),
+  });
+
+  return { substrate, close: () => engine.close() };
 }
 
 async function startApp(command: string, baseUrl: string): Promise<{ stop: () => void }> {

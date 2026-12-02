@@ -336,6 +336,8 @@ export class PlaywrightEngine implements Engine {
   private readonly inflight = new Map<string, Inflight>();
   /** When the latest navigation or action started. */
   private kickAt = 0;
+  /** The session as last saved by `persistSession`, to skip unchanged saves. */
+  private savedSession: string | undefined;
   /** Writes the read-only route refused, until drained. */
   private blocked: BlockedWrite[] = [];
   /** In `readOnly: "actions"`, raised by a dispatch and lowered by a new document. */
@@ -758,10 +760,29 @@ export class PlaywrightEngine implements Engine {
     };
   }
 
+  async persistSession(): Promise<void> {
+    if (this.sessionPath === undefined) return;
+    try {
+      const state = (await this.context.storageState()) as SessionState;
+      const key = JSON.stringify(state);
+      if (key === this.savedSession) return;
+      saveSessionBack(this.sessionPath, state);
+      this.savedSession = key;
+    } catch {
+      // A closed context or an unwritable file keeps the saved session as it was.
+    }
+  }
+
   async close(): Promise<void> {
     if (this.sessionPath !== undefined) {
       const path = this.sessionPath;
       this.sessionPath = undefined;
+      // A token refresh still in flight rotates the cookie on the server; save
+      // before it lands and the file holds a token the server already spent.
+      const deadline = Date.now() + 3_000;
+      while (this.pending().length > 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       try {
         saveSessionBack(path, (await this.context.storageState()) as SessionState);
       } catch {

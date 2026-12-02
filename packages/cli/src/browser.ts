@@ -12,8 +12,11 @@ import {
   loadPolicy,
   PlaywrightEngine,
   Substrate,
+  saveSessionBack,
 } from "@abubakarsiddiik/substrate";
 
+import { readRecipe } from "./commands/auth.js";
+import { reloginFor } from "./commands/auth-recipe.js";
 import type { CliConfig } from "./config.js";
 
 export type BrowserFactory = (session: SessionRecord) => Promise<Substrate>;
@@ -79,7 +82,15 @@ export function createBrowserFactory(
     const policy =
       session.site === undefined ? undefined : loadPolicy(session.site, config.policies);
 
-    return new Substrate(engine, policy !== undefined ? { policy } : {});
+    // A session whose saved token lapsed signs in again from the recipe.
+    const recipe = storageState === undefined ? undefined : readRecipe(storageState);
+    let substrate: Substrate;
+    const relogin = recipe === undefined ? undefined : reloginFor(recipe, engine, () => substrate);
+    substrate = new Substrate(engine, {
+      ...(policy !== undefined ? { policy } : {}),
+      ...(relogin !== undefined ? { relogin } : {}),
+    });
+    return substrate;
   };
 }
 
@@ -104,6 +115,23 @@ export function createPageless(config: CliConfig): RuntimeExecutorOptions["pagel
     return sessionTransport({
       state,
       pageOrigin: new URL(baseUrl).origin,
+      // A refresh token rotated by an http op is saved back, as a browser would.
+      onCookies: (cookies) => {
+        try {
+          saveSessionBack(path, {
+            cookies: cookies.map((cookie) => ({
+              sameSite: "Lax" as const,
+              expires: -1,
+              httpOnly: false,
+              secure: false,
+              ...cookie,
+            })),
+            origins: [],
+          });
+        } catch {
+          // An unwritable file keeps the saved session as it was.
+        }
+      },
       ...(guard !== undefined
         ? { guard: (url: string, method: string) => guard.checkResolved(url, method) }
         : {}),

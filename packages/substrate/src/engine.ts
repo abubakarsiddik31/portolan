@@ -225,5 +225,11 @@ export interface Engine {
   drainBlocked?(): BlockedWrite[];
   /** Let actions' writes through, or refuse them again, in an `"actions"` read-only engine. */
   allowWrites?(allowed: boolean): void;
+  /**
+   * Save the session back to its storage-state file now, when cookies or
+   * storage changed since the last save. A long session (the MCP runtime)
+   * otherwise keeps a rotated refresh token only in memory until it closes.
+   */
+  persistSession?(): Promise<void>;
   close(): Promise<void>;
 }

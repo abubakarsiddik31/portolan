@@ -965,3 +965,80 @@ describe("settle waits on the page's own requests", () => {
     expect(view.snapshot.nodes.at(-1)?.name).toBe("Title 1");
   }, 15_000);
 });
+
+describe("relogin", () => {
+  function site() {
+    let signedIn = false;
+    let at = "https://app.test/";
+    const field = (name: string) => ({
+      nodeId: name,
+      role: "textbox",
+      name,
+      ignored: false,
+      visible: true,
+      properties: {},
+      childIds: [],
+    });
+    const engine = {
+      navigate: async (url: string) => {
+        const path = new URL(url).pathname;
+        at = signedIn || path === "/sign-in" ? url : "https://app.test/sign-in?next=x";
+        return { url: at, title: "", status: 200 };
+      },
+      snapshot: async () => ({
+        doc: 1,
+        v: 0,
+        url: at,
+        title: "",
+        nodes: new URL(at).pathname === "/sign-in" ? [field("Email"), field("Password")] : [],
+      }),
+      dispatch: async () => ({ ok: true, doc: 1, v: 0, url: at, title: "", effects: [] }),
+      evaluate: async () => undefined,
+      close: async () => undefined,
+    } as unknown as Engine;
+    return { engine, signIn: () => (signedIn = true), signOut: () => (signedIn = false) };
+  }
+
+  it("signs in again when a navigation lands on the sign-in form, once", async () => {
+    const app = site();
+    let replays = 0;
+    const substrate = new Substrate(app.engine, {
+      settleBudgetMs: 0,
+      relogin: {
+        loginPath: "/sign-in",
+        fields: ["Email", "Password"],
+        replay: async () => {
+          replays += 1;
+          app.signIn();
+        },
+      },
+    });
+
+    const view = await substrate.goto("https://app.test/titles");
+    expect(new URL(view.snapshot.url).pathname).toBe("/titles");
+    expect(replays).toBe(1);
+
+    // A sign-in that does not hold is reported by the page, not retried forever.
+    app.signOut();
+    const again = await substrate.goto("https://app.test/titles");
+    expect(new URL(again.snapshot.url).pathname).toBe("/sign-in");
+    expect(replays).toBe(1);
+  });
+
+  it("does not sign in when asked for the sign-in page itself", async () => {
+    const app = site();
+    let replays = 0;
+    const substrate = new Substrate(app.engine, {
+      settleBudgetMs: 0,
+      relogin: {
+        loginPath: "/sign-in",
+        fields: ["Email"],
+        replay: async () => {
+          replays += 1;
+        },
+      },
+    });
+    await substrate.goto("https://app.test/sign-in");
+    expect(replays).toBe(0);
+  });
+});

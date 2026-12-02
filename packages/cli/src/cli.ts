@@ -287,6 +287,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
               ? { submit: stringFlag(args, "submit") }
               : {}),
             ...(scriptPath !== undefined ? { script: resolve(scriptPath) } : {}),
+            // Kept so a refresh, or a sign-in mid-run, waits for the same page.
+            ...(waitFor !== undefined ? { wait_for: waitFor } : {}),
           };
           confirm = undefined;
         }
@@ -306,6 +308,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             : {}),
         });
         out(`saved ${result.out}`);
+        if (result.rotating === true) {
+          out(
+            "the app rotates its refresh token on every use; builds verify one browser at a time and sign in again when a page lands on the sign-in form",
+          );
+        }
         out(
           envName !== undefined
             ? `next: portolan qa run --env ${envName} --all`

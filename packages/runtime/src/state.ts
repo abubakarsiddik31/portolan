@@ -1,5 +1,5 @@
 import type { Locator, SiteMap, StateDef } from "@abubakarsiddiik/protocol";
-import type { SemanticNode, Snapshot } from "@abubakarsiddiik/substrate";
+import { cleanName, type SemanticNode, type Snapshot } from "@abubakarsiddiik/substrate";
 
 export type StateMatch = {
   state: StateDef;
@@ -84,7 +84,7 @@ export function matchingNodes(
     }
 
     if (locator.label !== undefined) {
-      return node.name === locator.label && FORM_ROLES.has(node.role);
+      return cleanName(node.name) === cleanName(locator.label) && FORM_ROLES.has(node.role);
     }
 
     if (locator.role === undefined || node.role !== locator.role) return false;
@@ -92,7 +92,11 @@ export function matchingNodes(
     if (locator.icon !== undefined && (node.name.length > 0 || node.icon !== locator.icon)) {
       return false;
     }
-    if (locator.name !== undefined && node.name !== locator.name) return false;
+    // Both sides cleaned: a map recorded with a zero-width space or stray
+    // whitespace in a name still matches the cleaned name the engine reports.
+    if (locator.name !== undefined && cleanName(node.name) !== cleanName(locator.name)) {
+      return false;
+    }
     if (locator.name_re !== undefined && !new RegExp(locator.name_re).test(node.name)) {
       return false;
     }

@@ -28,6 +28,52 @@ const PAGE = `<!doctype html>
 </body>
 </html>`;
 
+/** A closed modal left aria-hidden on the app root, as in #190. */
+const HIDDEN = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Hidden</title></head>
+<body>
+  <div id="__next" aria-hidden="true">
+    <h1>Employees</h1>
+    <button onclick="document.getElementById('out').textContent = 'added'">Add\u200b employee</button>
+    <a href="/visual">Reports</a>
+    <input placeholder="Search employees">
+    <div class="row" onclick="document.getElementById('out').textContent = 'row'">Ada Lovelace</div>
+    <output id="out"></output>
+  </div>
+  <div class="MuiModal-root" role="presentation"></div>
+</body>
+</html>`;
+
+/**
+ * The same hidden app inside a wrapper with listeners (a framework root that
+ * is not a direct child of body), with a cookie banner the tree can still see.
+ */
+const PARTLY_HIDDEN = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Partly hidden</title></head>
+<body>
+  <div class="shell"><div id="app" aria-hidden="true" onclick="void 0">
+    <button title="Create a new employee record">Add</button>
+    <label for="dept">Department</label>
+    <select id="dept"><option>Engineering</option><option>Sales</option></select>
+    <input id="q" value="ada" aria-label="Search">
+    <a href="/visual">Reports<span style="display:none"> (secret)</span></a>
+  </div></div>
+  <div role="region" aria-label="Cookies"><button>Accept</button></div>
+</body>
+</html>`;
+
+/** A real modal open on purpose: the app hides the rest, and so does Portolan. */
+const REAL_MODAL = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Saving</title></head>
+<body>
+  <div id="root" aria-hidden="true"><button>Delete</button><button>Edit</button></div>
+  <div role="progressbar" aria-label="Saving" style="width:40px;height:40px"></div>
+</body>
+</html>`;
+
 /** Icon-only controls, images and a canvas, as a real app ships them. */
 const VISUAL = `<!doctype html>
 <html lang="en">
@@ -99,6 +145,17 @@ describe.skipIf(!ENABLED)("playwright engine", () => {
       if (request.url === "/visual") {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
         response.end(VISUAL);
+        return;
+      }
+      const pages: Record<string, string> = {
+        "/hidden": HIDDEN,
+        "/partly-hidden": PARTLY_HIDDEN,
+        "/real-modal": REAL_MODAL,
+      };
+      const page = request.url === undefined ? undefined : pages[request.url];
+      if (page !== undefined) {
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        response.end(page);
         return;
       }
       response.writeHead(404).end();
@@ -176,6 +233,64 @@ describe.skipIf(!ENABLED)("playwright engine", () => {
 
     const png = await current().screenshot();
     expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
+
+  it("reads controls from the DOM when the tree hides the whole page (#190)", async () => {
+    await current().navigate(`${baseUrl}hidden`);
+    const snapshot = await current().snapshot();
+
+    expect(snapshot.domFallback).toBe("aria-hidden on #__next");
+    const controls = snapshot.nodes
+      .filter((node) => node.dom === true)
+      .map((node) => `${node.role}|${node.name}`);
+    expect(controls).toEqual([
+      "button|Add employee",
+      "link|Reports",
+      "textbox|Search employees",
+      "button|Ada Lovelace",
+    ]);
+
+    // A DOM-derived control acts like any other: by its backend node id.
+    const add = snapshot.nodes.find((node) => node.dom === true && node.name === "Add employee");
+    await current().dispatch({ do: "click", backendNodeId: add?.backendNodeId as number });
+    expect(await current().evaluate<string>("document.getElementById('out').textContent")).toBe(
+      "added",
+    );
+  });
+
+  it("falls back past a visible banner, names like the tree would, and skips wrappers", async () => {
+    await current().navigate(`${baseUrl}partly-hidden`);
+    const snapshot = await current().snapshot();
+
+    expect(snapshot.domFallback).toBe("aria-hidden on #app");
+    const controls = snapshot.nodes
+      .filter((node) => node.dom === true)
+      .map((node) => `${node.role}|${node.name}`);
+    // Text before title, a label for the select, aria-label not the value,
+    // no hidden text, and the wrapper with a listener is not a control.
+    expect(controls).toEqual([
+      "button|Add",
+      "combobox|Department",
+      "textbox|Search",
+      "link|Reports",
+    ]);
+    expect(snapshot.nodes.some((node) => node.role === "button" && node.name === "Accept")).toBe(
+      true,
+    );
+  });
+
+  it("leaves a real modal's hidden page alone", async () => {
+    await current().navigate(`${baseUrl}real-modal`);
+    const snapshot = await current().snapshot();
+    expect(snapshot.domFallback).toBeUndefined();
+    expect(snapshot.nodes.some((node) => node.dom === true)).toBe(false);
+  });
+
+  it("does not fall back on a page the tree can see", async () => {
+    await current().navigate(baseUrl);
+    const snapshot = await current().snapshot();
+    expect(snapshot.domFallback).toBeUndefined();
+    expect(snapshot.nodes.some((node) => node.dom === true)).toBe(false);
   });
 
   it("merges layout and visibility into the snapshot", async () => {

@@ -67,6 +67,19 @@ dev-build `data-testid="DeleteIcon"`, a Material ligature, or the image file nam
 it never replaces the accessible name: `json` carries it as `icon` next to an
 empty `name`, and ops that click such a control use an `icon` locator.
 
+When the accessibility tree has no controls but the DOM shows clickable
+elements, `view` reads them from the DOM instead of returning an empty page.
+This is what an app looks like when a closed modal leaves `aria-hidden` on its
+root (#190). Each such line ends in `[dom]` (`dom: true` in `json`), and a line
+says what hides them: `controls read from the DOM [dom]: the accessibility tree
+hides them (aria-hidden on #__next); roles and names are inferred`. The role
+comes from an explicit `role` or the tag, the name from `aria-label`, `title`,
+`alt` or the element's text. They act like any other ref.
+
+When a page has no controls at all, `view` says why on a `no affordances:` line:
+still loading (with the requests it waited on), ended on a sign-in page, or the
+page has none.
+
 After the affordances, `view` adds one line when the page shows images or
 charts: the images that have text, and counts of the ones that do not (larger
 than 32px), of visible `<canvas>` elements, and of chart-sized `<svg>`

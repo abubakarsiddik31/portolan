@@ -10,6 +10,8 @@ export type Affordance = {
   name: string;
   /** What its icon says it is, when it has no name. A guess; see `iconName`. */
   icon?: string;
+  /** Read from the DOM because the accessibility tree hid it; role and name are inferred. */
+  dom?: true;
   /** Zero-based position among affordances with the same role and name. */
   ordinal: number;
   /** Nearest named ancestor or landmark, for disambiguation. */
@@ -138,6 +140,7 @@ export function rankAffordances(
 
     if (ctx !== undefined) affordance.ctx = ctx;
     if (node.name.length === 0 && node.icon !== undefined) affordance.icon = node.icon;
+    if (node.dom === true) affordance.dom = true;
 
     const ref = options.refs?.byNode.get(node.nodeId)?.ref;
     if (ref !== undefined) affordance.ref = ref;
@@ -202,6 +205,11 @@ export function renderAffordances(
 
 export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
+}
+
+/** True for a role an agent can act on: a button, link, field, option and the like. */
+export function isActionableRole(role: string): boolean {
+  return ACTIONABLE_ROLES.has(role);
 }
 
 function isActionable(node: SemanticNode): boolean {
@@ -290,7 +298,8 @@ function formatAffordance(affordance: Affordance): string {
         : "(unnamed)";
   const ordinal = affordance.ordinal > 0 ? ` #${affordance.ordinal + 1}` : "";
   const ctx = affordance.ctx !== undefined ? ` in ${affordance.ctx}` : "";
-  return `${ref}${affordance.role} ${name}${ordinal}${ctx}`;
+  const dom = affordance.dom === true ? " [dom]" : "";
+  return `${ref}${affordance.role} ${name}${ordinal}${ctx}${dom}`;
 }
 
 export type PageContent = {

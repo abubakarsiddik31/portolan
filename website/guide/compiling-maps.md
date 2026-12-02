@@ -131,12 +131,27 @@ For each `missing` button it opens the page (a parameterized state is filled fro
 sample params discovery saw, or from `--params`), clicks the control by role and name,
 and writes a trace tagged with the capability id, so the next build covers exactly that
 capability. The summary counts `recorded`, `navigated_away`, `disabled`, `not_found`,
-`skipped`, and `failed`. A control that is not found lists the buttons and links the page
-does have; a disabled one becomes `unavailable`. Add `--kind button,link`, `--only
+`write`, `skipped`, and `failed`. A control that is not found lists the buttons and links
+the page does have, and says why when the page itself looks wrong (still loading, on a
+sign-in page); a disabled one becomes `unavailable`. Add `--kind button,link`, `--only
 <id,...>`, or `--max N` to narrow it.
 
-A control that matches a destructive, cost, billing, or session rule, or whose name reads
-like a write (save, create, send, upload), is skipped unless you pass `--writes`.
+Controls are clicked in a browser that refuses any write the click causes (anything but
+GET, HEAD, OPTIONS and GraphQL queries); page loads run as normal, so a token refresh still
+works. What a click tries to send decides whether it writes, not its label: "New Title"
+that posts to `/api/titles` is reported as `write  sends POST /api/titles`, nothing
+reaches the server, and the capability is excluded as a write with the command to opt in.
+A button that only opens a dialog or filters a list is recorded. Opt a control in, by
+label or capability id, and record it again; it then runs in a normal browser:
+
+```bash
+portolan policy allow-write --site app "New Title"
+portolan map record --gaps --site app --only titles.button.new_title
+```
+
+The opt-ins live in `policies/<site>.json` as `"writes": [...]`. A control that matches a
+destructive, cost, billing, or session rule is not clicked at all until it is opted in
+(a delete or a sign-out can be a plain GET). `--writes` opts every control in.
 
 An agent recording over MCP can pass `capability` to `open_url` or `fallback_begin` for
 the same link.

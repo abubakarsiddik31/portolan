@@ -16,7 +16,8 @@ portolan <command> [options]
 | `portolan map update` | Refresh an existing map and keep capabilities discovery did not see. |
 | `portolan map sync --since <ref>` | Re-check only the pages the changes since a git ref affect: scoped update, re-verify, repair a drifted locator, then diff coverage. `--dry-run`, `--fail-on`, `--markdown`. |
 | `portolan map status` | Where the mapping loop stands: version, coverage, uncompiled traces, last build failures, auth expiry, next command. `--json` for data. |
-| `portolan map record --gaps` | Record a one-click run for each missing capability, tagged with its capability id. Flags: `--kind`, `--only`, `--max`, `--writes`. |
+| `portolan map record --gaps` | Record a one-click run for each missing capability, tagged with its capability id. Clicks run in a browser that refuses writes; a control that sends one is excluded as a write. Flags: `--kind`, `--only`, `--max`, `--writes` (opt every control in). |
+| `portolan policy allow-write <control...>` | Let `map record --gaps` record these controls' writes (capability ids or labels), stored as `writes` in `policies/<site>.json`. |
 | `portolan map coverage` | Report `mapped`, `missing`, `excluded`, `unavailable`, `stale`, and `removed` capabilities. `--older-than 7d` lists entries no crawl has seen recently. |
 | `portolan map capability` | Add a capability manually or set its status/reason (`add` / `set`). |
 | `portolan mcp` | Serve MCP over stdio for a client to spawn. `--watch` opens a Chrome window you can watch, plus a live timeline of every tool call. |

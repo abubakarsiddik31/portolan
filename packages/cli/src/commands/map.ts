@@ -1036,7 +1036,10 @@ export async function launchSubstrate(
   input: Pick<
     MapBuildInput,
     "site" | "policiesDir" | "url" | "baseUrl" | "chrome" | "headless" | "storageState"
-  >,
+  > & {
+    /** Refuse the writes an action causes, and remember them (see `blockedWrites`). */
+    readOnly?: boolean | "actions";
+  },
 ): Promise<{ substrate: Substrate; close: () => Promise<void> }> {
   const executablePath = input.chrome ?? findChrome();
   if (executablePath === undefined) {
@@ -1047,6 +1050,9 @@ export async function launchSubstrate(
     executablePath,
     headless: input.headless ?? true,
     ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
+    ...(input.readOnly !== undefined && input.readOnly !== false
+      ? { readOnly: input.readOnly }
+      : {}),
   });
 
   const policy = seedPolicy(

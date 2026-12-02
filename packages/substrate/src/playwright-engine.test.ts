@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { findChrome } from "./chrome.js";
 import type { Snapshot } from "./engine.js";
-import { BrowserHandle, PlaywrightEngine } from "./playwright-engine.js";
+import { BrowserHandle, isGraphqlQuery, PlaywrightEngine } from "./playwright-engine.js";
 
 const PAGE = `<!doctype html>
 <html lang="en">
@@ -513,4 +513,19 @@ describe.skipIf(!ENABLED)("playwright engine, rotating session", () => {
       await new Promise<void>((resolve) => rotating.close(() => resolve()));
     }
   }, 60_000);
+});
+
+describe("isGraphqlQuery", () => {
+  it("lets a GraphQL query through read-only and keeps a mutation out", () => {
+    expect(isGraphqlQuery(JSON.stringify({ query: "query Titles { titles { id } }" }))).toBe(true);
+    expect(isGraphqlQuery(JSON.stringify({ query: "{ titles { id } }" }))).toBe(true);
+    expect(isGraphqlQuery(JSON.stringify({ query: "mutation Add { addTitle { id } }" }))).toBe(
+      false,
+    );
+    expect(isGraphqlQuery(JSON.stringify([{ query: "{ a }" }, { query: "mutation { b }" }]))).toBe(
+      false,
+    );
+    expect(isGraphqlQuery(JSON.stringify({ name: "a title" }))).toBe(false);
+    expect(isGraphqlQuery(undefined)).toBe(false);
+  });
 });

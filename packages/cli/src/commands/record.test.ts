@@ -33,7 +33,16 @@ function node(nodeId: string, name: string, extra: Partial<SemanticNode> = {}): 
   };
 }
 
-function fakeSubstrate(buttons: SemanticNode[], clicks: string[]): Substrate {
+/**
+ * A page of buttons. `writes` names the refs whose click sends a write, which
+ * a read-only browser refuses and reports through `blockedWrites`.
+ */
+function fakeSubstrate(
+  buttons: SemanticNode[],
+  clicks: string[],
+  writes: Record<string, string> = {},
+): Substrate {
+  let refused: Array<{ method: string; url: string }> = [];
   const nodes = [node("root", "Home", { role: "RootWebArea" }), ...buttons];
   const snapshot = (path: string) => ({
     doc: 1,
@@ -63,8 +72,11 @@ function fakeSubstrate(buttons: SemanticNode[], clicks: string[]): Substrate {
       path = new URL(url).pathname;
       return { snapshot: snapshot(path), refs };
     },
+    blockedWrites: () => refused.splice(0),
     act: async (request: { ref: string }) => {
       clicks.push(request.ref);
+      const write = writes[request.ref];
+      if (write !== undefined) refused = [{ method: "POST", url: `http://app.test${write}` }];
       return {
         ok: true,
         doc: 1,
@@ -126,6 +138,7 @@ describe("map record --gaps", () => {
         node("e", "Home"),
       ],
       clicks,
+      { r_c: "/api/keys" },
     );
 
     const result = await runRecordGaps(
@@ -140,12 +153,16 @@ describe("map record --gaps", () => {
     const byId = new Map(result.outcomes.map((outcome) => [outcome.id, outcome]));
     expect(byId.get("home.button.30_days")?.status).toBe("recorded");
     expect(byId.get("home.button.delete_account")).toMatchObject({ status: "skipped" });
-    expect(byId.get("home.button.create_key")).toMatchObject({ status: "skipped" });
+    // Clicked in the read-only browser: what it sent, not its label, makes it a write.
+    expect(byId.get("home.button.create_key")).toMatchObject({
+      status: "write",
+      detail: "sends POST /api/keys",
+    });
     expect(byId.get("home.button.next")).toMatchObject({ status: "disabled" });
     expect(byId.get("home.button.ghost")).toMatchObject({ status: "not_found" });
     expect(byId.get("home.button.ghost")?.affordances).toContain('button "30 days"');
     expect(byId.has("home.button.home")).toBe(false);
-    expect(clicks).toEqual(["r_a"]);
+    expect(clicks).toEqual(["r_a", "r_c"]);
 
     const lines = readFileSync(result.tracesPath, "utf8").trim().split("\n");
     expect(lines).toHaveLength(1);
@@ -163,6 +180,11 @@ describe("map record --gaps", () => {
     const ledger = JSON.parse(readFileSync(join(mapDir, "capabilities.json"), "utf8"));
     const next = ledger.capabilities.find((item: { id: string }) => item.id === "home.button.next");
     expect(next).toMatchObject({ status: "unavailable" });
+    const key = ledger.capabilities.find(
+      (item: { id: string }) => item.id === "home.button.create_key",
+    );
+    expect(key).toMatchObject({ status: "excluded", category: "write" });
+    expect(key.reason).toContain('portolan policy allow-write --site app "Create key"');
   });
 
   it("acts on a write-looking control only with --writes, and honors --only and --max", async () => {
@@ -179,14 +201,14 @@ describe("map record --gaps", () => {
         only: ["home.button.create_key"],
         writes: true,
       },
-      { substrate },
+      { substrate, writeSubstrate: substrate },
     );
 
     expect(result.outcomes).toEqual([{ id: "home.button.create_key", status: "recorded" }]);
     expect(clicks).toEqual(["r_c"]);
   });
 
-  it("leaves an icon-only control alone unless --writes, then records its icon locator", async () => {
+  it("clicks an icon-only control in the read-only browser and records its icon locator", async () => {
     const dir = tempDir();
     const mapDir = ledgerOn(dir);
     const ledger = JSON.parse(readFileSync(join(mapDir, "capabilities.json"), "utf8"));
@@ -204,22 +226,52 @@ describe("map record --gaps", () => {
     const substrate = fakeSubstrate([node("s", "", { icon: "settings" })], clicks);
     const input = { site: "app", mapsDir: join(dir, "maps"), tracesDir: join(dir, "traces") };
 
-    const cautious = await runRecordGaps(input, { substrate });
-    expect(cautious.outcomes).toEqual([
-      {
-        id: "home.button.icon_settings",
-        status: "skipped",
-        detail: "icon-only control; pass --writes",
-      },
-    ]);
-    expect(clicks).toEqual([]);
-
-    const bold = await runRecordGaps({ ...input, writes: true }, { substrate });
-    expect(bold.outcomes).toEqual([{ id: "home.button.icon_settings", status: "recorded" }]);
+    const result = await runRecordGaps(input, { substrate });
+    expect(result.outcomes).toEqual([{ id: "home.button.icon_settings", status: "recorded" }]);
     expect(clicks).toEqual(["r_s"]);
-    const trace = JSON.parse(readFileSync(bold.tracesPath, "utf8").trim().split("\n")[0] ?? "{}");
+    const trace = JSON.parse(readFileSync(result.tracesPath, "utf8").trim().split("\n")[0] ?? "{}");
     const act = trace.entries.find((entry: { kind: string }) => entry.kind === "act");
     expect(act.locator).toEqual({ role: "button", name: "", icon: "settings", ordinal: 0 });
+  });
+
+  it("records an opted-in write in the writing browser and returns it to missing", async () => {
+    const dir = tempDir();
+    const mapDir = ledgerOn(dir);
+    const policies = join(dir, "policies");
+    mkdirSync(policies, { recursive: true });
+    writeFileSync(
+      join(policies, "app.json"),
+      JSON.stringify({ site: "app", allow: ["app.test"], writes: ["create key"] }),
+    );
+    const input = {
+      site: "app",
+      mapsDir: join(dir, "maps"),
+      tracesDir: join(dir, "traces"),
+      policiesDir: policies,
+      only: ["home.button.create_key"],
+    };
+
+    // First run: refused and excluded as a write.
+    const readOnly = fakeSubstrate([node("c", "Create key")], [], { r_c: "/api/keys" });
+    const writer = fakeSubstrate([node("c", "Create key")], []);
+    // The policy already allows it, so it goes straight to the writer.
+    const result = await runRecordGaps(input, { substrate: readOnly, writeSubstrate: writer });
+    expect(result.outcomes).toEqual([{ id: "home.button.create_key", status: "recorded" }]);
+
+    // An earlier exclusion as a write comes back once it is opted in.
+    const ledger = JSON.parse(readFileSync(join(mapDir, "capabilities.json"), "utf8"));
+    const key = ledger.capabilities.find(
+      (item: { id: string }) => item.id === "home.button.create_key",
+    );
+    key.status = "excluded";
+    key.category = "write";
+    writeFileSync(join(mapDir, "capabilities.json"), JSON.stringify(ledger));
+    const again = await runRecordGaps(input, { substrate: readOnly, writeSubstrate: writer });
+    expect(again.outcomes).toEqual([{ id: "home.button.create_key", status: "recorded" }]);
+    const after = JSON.parse(readFileSync(join(mapDir, "capabilities.json"), "utf8"));
+    expect(
+      after.capabilities.find((item: { id: string }) => item.id === "home.button.create_key"),
+    ).toMatchObject({ status: "missing", category: "write" });
   });
 
   it("makes map build cover exactly the capability a trace was recorded for", async () => {

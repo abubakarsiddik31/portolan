@@ -1,7 +1,15 @@
 import { createHash } from "node:crypto";
 
 import { type HttpAuth, readAuthExpression } from "./auth.js";
-import type { Action, Effect, Engine, NetworkEffect, PendingRequest, Snapshot } from "./engine.js";
+import type {
+  Action,
+  BlockedWrite,
+  Effect,
+  Engine,
+  NetworkEffect,
+  PendingRequest,
+  Snapshot,
+} from "./engine.js";
 import { EngineError } from "./engine.js";
 import { type BlockedRequest, EgressGuard, type EgressPolicy, type Resolver } from "./policy.js";
 import { type RefMap, RefRegistry } from "./refs.js";
@@ -204,6 +212,14 @@ export class Substrate {
     // What is pending now, for the view taken now, not the previous poll's.
     pending = this.pendingFor(view.snapshot.url);
     return { ...view, unsettled: { pending: pending.map((request) => request.url) } };
+  }
+
+  /**
+   * The writes the engine refused since the last call (a read-only engine
+   * only), and forgets them. A click that lands here sent a write.
+   */
+  blockedWrites(): BlockedWrite[] {
+    return this.engine.drainBlocked?.() ?? [];
   }
 
   /** True when the page is still waiting on its own data or code. */

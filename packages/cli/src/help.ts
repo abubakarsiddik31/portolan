@@ -82,7 +82,9 @@ update    same as build, reconciled against the existing map
 status    where the loop stands: version, coverage, uncompiled traces, the last build's
           failures grouped by reason, auth expiry, and the next command (--json)
 record    --gaps: record a one-click run for each missing capability, without an agent loop
-          (--kind button,link  --only id,id  --max N  --writes; needs --base-url or a map)
+          (--kind button,link  --only id,id  --max N; needs --base-url or a map). Clicks
+          run in a browser that refuses writes; a control that sends one is excluded
+          as a write until you run: portolan policy allow-write "<label>" (--writes: all)
 coverage  print mapped vs missing capabilities (--json for machine output;
           --older-than 7d lists entries no crawl has seen recently;
           --diff <v3|git-ref> [--fail-on missing,stale] [--markdown file] shows what changed

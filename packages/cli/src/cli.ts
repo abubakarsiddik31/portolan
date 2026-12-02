@@ -31,7 +31,7 @@ import { runInit } from "./commands/init.js";
 import { crawlNotes, type MapBuildInput, runMapBuild } from "./commands/map.js";
 import { runMcp, watchPortFrom } from "./commands/mcp.js";
 import { runMigrate } from "./commands/migrate.js";
-import { blockedHosts, runPolicyAllow } from "./commands/policy.js";
+import { blockedHosts, runPolicyAllow, runPolicyAllowWrite } from "./commands/policy.js";
 import { runQa } from "./commands/qa.js";
 import { resolvePage, runRecordGaps } from "./commands/record.js";
 import { runServe } from "./commands/serve.js";
@@ -64,6 +64,7 @@ Commands:
   map coverage           report mapped vs missing app capabilities
   map capability         add or set a capability manually (add|set)
   policy allow <host...> add hosts to a site's egress allow list
+  policy allow-write <control...>  let map record --gaps record these controls' writes
   verify                 verify a map's ops on a fresh session
   export-skills          export a portolan-<site> skill from a map
   qa <command>           local, agent-first QA (see: portolan qa --help)
@@ -737,9 +738,25 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
 
       case "policy": {
         const sub = args.positional[0];
-        if (sub !== "allow") throw new Error('policy expects "allow"');
+        if (sub !== "allow" && sub !== "allow-write") {
+          throw new Error('policy expects "allow" or "allow-write"');
+        }
         const config = loadConfig(stringFlag(args, "config"));
         const site = stringFlag(args, "site") ?? config.site;
+        if (sub === "allow-write") {
+          const written = runPolicyAllowWrite({
+            site,
+            policiesDir: config.policies,
+            controls: args.positional.slice(1),
+          });
+          out(
+            written.added.length === 0
+              ? `${site}: already allowed to write`
+              : `${site}: writes allowed for ${written.added.map((c) => JSON.stringify(c)).join(", ")}; next: portolan map record --gaps --site ${site}`,
+          );
+          out(`  ${written.path}`);
+          return 0;
+        }
         const result = runPolicyAllow({
           site,
           policiesDir: config.policies,

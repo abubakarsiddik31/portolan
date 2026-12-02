@@ -216,6 +216,27 @@ describe("buildCapabilities", () => {
     );
   });
 
+  it("keeps a control record --gaps saw write excluded across rediscovery", () => {
+    const first = buildCapabilities({ site: "app", discovery: discovery(), proposals: [] });
+    const add = first.capabilities.find((item) => item.trigger.name === "Add Application");
+    if (add === undefined) throw new Error("fixture is missing Add Application");
+    add.status = "excluded";
+    add.category = "write";
+    add.reason = "sends POST /api/applications";
+
+    const next = buildCapabilities({
+      site: "app",
+      discovery: discovery(),
+      proposals: [],
+      previous: first,
+    });
+    expect(next.capabilities.find((item) => item.id === add.id)).toMatchObject({
+      status: "excluded",
+      category: "write",
+      reason: "sends POST /api/applications",
+    });
+  });
+
   it("keeps code capabilities and marks vanished live ones removed", () => {
     const first = buildCapabilities({
       site: "app",

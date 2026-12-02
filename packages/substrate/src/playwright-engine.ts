@@ -15,6 +15,7 @@ import { isActionableRole } from "./affordances.js";
 import { findAuthExpression } from "./auth.js";
 import {
   type Action,
+  type BlockedWrite,
   type DispatchResult,
   type DownloadInfo,
   type Effect,
@@ -73,11 +74,14 @@ export type PlaywrightEngineOptions = {
    */
   saveStorageState?: boolean;
   /**
-   * Abort every request whose method can change server state (anything but
-   * GET, HEAD, and OPTIONS). A read-only guard that holds whatever the page's
-   * own script tries. Apps that read over POST, such as GraphQL, need it off.
+   * Abort requests whose method can change server state (anything but GET,
+   * HEAD, and OPTIONS), except GraphQL queries. `true` holds whatever the
+   * page's own script tries, page loads included. `"actions"` lets page loads
+   * run (a token refresh is a POST) and refuses only what a dispatched action
+   * causes, until the next navigation: how `record` tells a write from a read
+   * by what a click sends. Refused writes are kept for `drainBlocked`.
    */
-  readOnly?: boolean;
+  readOnly?: boolean | "actions";
   /**
    * Tags the browser's command line so `reapOrphans` can find it after this
    * process dies without a graceful close.
@@ -241,6 +245,31 @@ const LEAN_ARGS = [
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
+ * A GraphQL query sent over POST reads, so read-only lets it through; a
+ * mutation (or any body that is not a query) is still refused.
+ */
+export function isGraphqlQuery(body: string | null | undefined): boolean {
+  if (body === null || body === undefined) return false;
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    const operations = Array.isArray(parsed) ? parsed : [parsed];
+    return (
+      operations.length > 0 &&
+      operations.every((operation) => {
+        const query = (operation as { query?: unknown } | null)?.query;
+        return (
+          typeof query === "string" &&
+          !/^\s*(#[^\n]*\n\s*)*(mutation|subscription)\b/.test(query) &&
+          !/(^|[}\s])(mutation|subscription)\s+\w*\s*[({]/.test(query)
+        );
+      })
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * One Chrome process that several engines can open contexts in. Every launch
  * of the real Chrome costs a process, so a run that needs many isolated
  * sessions should launch once and open a context per run.
@@ -289,6 +318,10 @@ export class PlaywrightEngine implements Engine {
   private readonly inflight = new Map<string, Inflight>();
   /** When the latest navigation or action started. */
   private kickAt = 0;
+  /** Writes the read-only route refused, until drained. */
+  private blocked: BlockedWrite[] = [];
+  /** In `readOnly: "actions"`, raised by a dispatch and lowered by a navigation. */
+  private actionGuard: { on: boolean } | undefined;
   /** When the latest caused request ended. */
   private causedEndAt = 0;
   private apiMark = 0;
@@ -320,6 +353,9 @@ export class PlaywrightEngine implements Engine {
 
     let context: BrowserContext | undefined;
     let page: Page;
+    const blocked: BlockedWrite[] = [];
+    // In "actions" mode the guard is up only between a dispatch and the next navigation.
+    const guard = { on: options.readOnly === true };
     let cdp: CDPSession;
     let downloadDir: string;
     try {
@@ -327,12 +363,19 @@ export class PlaywrightEngine implements Engine {
         acceptDownloads: true,
         ...(options.storageState !== undefined ? { storageState: options.storageState } : {}),
       });
-      if (options.readOnly === true) {
-        await context.route("**/*", (route) =>
-          SAFE_METHODS.has(route.request().method())
-            ? route.continue()
-            : route.abort("blockedbyclient"),
-        );
+      if (options.readOnly === true || options.readOnly === "actions") {
+        await context.route("**/*", (route) => {
+          const request = route.request();
+          if (
+            !guard.on ||
+            SAFE_METHODS.has(request.method()) ||
+            isGraphqlQuery(request.postData())
+          ) {
+            return route.continue();
+          }
+          blocked.push({ method: request.method(), url: request.url() });
+          return route.abort("blockedbyclient");
+        });
       }
       page = await context.newPage();
       cdp = await context.newCDPSession(page);
@@ -355,6 +398,22 @@ export class PlaywrightEngine implements Engine {
 
     if (typeof options.storageState === "string" && options.saveStorageState !== false) {
       engine.sessionPath = options.storageState;
+    }
+    engine.blocked = blocked;
+    if (options.readOnly === "actions") {
+      engine.actionGuard = guard;
+      // A click that loads a new document (a link) ends the action: the new
+      // page loads freely, its own token refresh included. A form's POST
+      // navigation is the write itself and is still refused.
+      page.on("request", (request) => {
+        if (
+          request.isNavigationRequest() &&
+          request.frame() === page.mainFrame() &&
+          SAFE_METHODS.has(request.method())
+        ) {
+          guard.on = false;
+        }
+      });
     }
 
     page.on("framenavigated", (frame) => {
@@ -420,6 +479,7 @@ export class PlaywrightEngine implements Engine {
 
   async navigate(url: string): Promise<NavigateResult> {
     this.kickAt = Date.now();
+    if (this.actionGuard !== undefined) this.actionGuard.on = false;
     try {
       const response = await this.page.goto(url, {
         waitUntil: "domcontentloaded",
@@ -495,6 +555,10 @@ export class PlaywrightEngine implements Engine {
     };
   }
 
+  drainBlocked(): BlockedWrite[] {
+    return this.blocked.splice(0);
+  }
+
   pending(): PendingRequest[] {
     const now = Date.now();
     const pending: PendingRequest[] = [];
@@ -518,6 +582,7 @@ export class PlaywrightEngine implements Engine {
 
   async dispatch(action: Action): Promise<DispatchResult> {
     this.kickAt = Date.now();
+    if (this.actionGuard !== undefined) this.actionGuard.on = true;
     const beforeUrl = this.page.url();
     const beforeDoc = this.doc;
     const networkMark = this.networkSeq;

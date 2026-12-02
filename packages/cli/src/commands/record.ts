@@ -14,7 +14,6 @@ import {
 import {
   controlLabel,
   emptyReason,
-  isIconLabel,
   loadPolicy,
   type PolicyRule,
   ruleMatchesLabel,
@@ -49,6 +48,8 @@ export type RecordStatus =
   | "disabled"
   | "not_found"
   | "skipped"
+  /** The click sent a write, which the read-only browser refused. */
+  | "write"
   | "failed";
 
 export type RecordOutcome = {
@@ -60,14 +61,29 @@ export type RecordOutcome = {
 };
 
 export type RecordDeps = {
+  /** The read-only browser most controls are clicked in. */
   substrate?: Substrate;
+  /** The browser opted-in writes are recorded in. Default: launched on first use. */
+  writeSubstrate?: Substrate;
   close?: () => Promise<void>;
 };
 
-/** Categories whose controls are never acted on unattended without `--writes`. */
+/**
+ * Categories never clicked unattended, even in a read-only browser: a delete
+ * or a sign-out can be a plain GET, which read-only does not stop. A control
+ * that matches one runs only when opted in (`policy allow-write`, `--writes`).
+ */
 const RISKY = new Set(["destructive", "cost", "billing", "session"]);
-const WRITE_VERB =
-  /\b(save|create|add|submit|send|upload|approve|retry|invite|pay|confirm|publish)\b/i;
+
+/** True when the policy, or `--writes`, lets this control's writes be recorded. */
+function writeAllowed(gap: Capability, writes: string[] | undefined, all: boolean): boolean {
+  if (all) return true;
+  const name = gap.trigger.name.toLowerCase();
+  return (writes ?? []).some((entry) => {
+    const wanted = entry.toLowerCase();
+    return wanted === gap.id.toLowerCase() || wanted === name;
+  });
+}
 
 /**
  * Record a run for every `missing` single-control capability: open its page,
@@ -90,9 +106,12 @@ export async function runRecordGaps(
   const rules: PolicyRule[] = [...DEFAULT_RULES, ...(policy?.rules ?? [])];
   const states = knownStates(mapDir, input);
 
+  const allowed = (item: Capability) => writeAllowed(item, policy?.writes, input.writes === true);
   let gaps = ledger.capabilities.filter(
     (item) =>
-      item.status === "missing" &&
+      // A control excluded as a write comes back once it is opted in.
+      (item.status === "missing" ||
+        (item.status === "excluded" && item.category === "write" && allowed(item))) &&
       kinds.includes(item.trigger.kind) &&
       (input.only === undefined || input.only.includes(item.id)),
   );
@@ -101,32 +120,41 @@ export async function runRecordGaps(
   const origin = input.baseUrl ?? states.origin;
   if (origin === undefined) throw new Error("record needs --base-url, or a map with an origin");
 
-  const launched =
-    deps.substrate === undefined
-      ? await launchSubstrate({
-          site: input.site,
-          ...(input.policiesDir !== undefined ? { policiesDir: input.policiesDir } : {}),
-          baseUrl: origin,
-          ...(input.chrome !== undefined ? { chrome: input.chrome } : {}),
-          ...(input.headless !== undefined ? { headless: input.headless } : {}),
-          ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
-        })
-      : undefined;
+  const launch = (readOnly: "actions" | false) =>
+    launchSubstrate({
+      site: input.site,
+      ...(input.policiesDir !== undefined ? { policiesDir: input.policiesDir } : {}),
+      baseUrl: origin,
+      ...(input.chrome !== undefined ? { chrome: input.chrome } : {}),
+      ...(input.headless !== undefined ? { headless: input.headless } : {}),
+      ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
+      readOnly,
+    });
+  // Controls are clicked in a read-only browser: a write the click tries is
+  // refused and seen, so a shared environment is never written to by accident.
+  const launched = deps.substrate === undefined ? await launch("actions") : undefined;
   const substrate = deps.substrate ?? launched?.substrate;
   if (substrate === undefined) throw new Error("no browser to record with");
+  let writer: Awaited<ReturnType<typeof launch>> | undefined;
+  const writeSubstrate = async (): Promise<Substrate> => {
+    if (deps.writeSubstrate !== undefined) return deps.writeSubstrate;
+    writer ??= await launch(false);
+    return writer.substrate;
+  };
 
   const store = new TraceStore(input.tracesDir);
   const outcomes: RecordOutcome[] = [];
 
   try {
     for (const gap of gaps) {
+      const mayWrite = allowed(gap);
       const outcome = await recordOne(gap, {
-        substrate,
+        substrate: mayWrite ? await writeSubstrate() : substrate,
         store,
         origin,
         states,
         rules,
-        writes: input.writes === true,
+        writes: mayWrite,
         site: input.site,
       });
       outcomes.push(outcome);
@@ -134,14 +162,26 @@ export async function runRecordGaps(
       if (outcome.status === "disabled") {
         gap.status = "unavailable";
         gap.precondition = outcome.detail ?? "disabled when recorded";
+      } else if (outcome.status === "write") {
+        gap.status = "excluded";
+        gap.category = "write";
+        gap.reason = `${outcome.detail ?? "sends a write"}; opt in with: portolan policy allow-write --site ${input.site} ${JSON.stringify(gap.trigger.name)}`;
+      } else if (mayWrite && gap.status === "excluded" && gap.category === "write") {
+        // Opted in and recorded: the next build maps it.
+        gap.status = "missing";
+        delete gap.reason;
       }
     }
   } finally {
     await launched?.close();
+    await writer?.close();
     await deps.close?.();
   }
 
-  if (outcomes.some((outcome) => outcome.status === "disabled")) {
+  if (
+    outcomes.some((outcome) => outcome.status === "disabled" || outcome.status === "write") ||
+    gaps.some((gap) => gap.category === "write" && gap.status === "missing")
+  ) {
     ledger.generated_at = new Date().toISOString();
     writeCapabilities(mapDir, ledger);
   }
@@ -176,14 +216,11 @@ async function recordOne(
       (rule) => RISKY.has(rule.category) && ruleMatchesLabel(rule, name),
     );
     if (risky !== undefined) {
-      return { id: gap.id, status: "skipped", detail: `${risky.category} rule; pass --writes` };
-    }
-    if (WRITE_VERB.test(name)) {
-      return { id: gap.id, status: "skipped", detail: "looks like a write; pass --writes" };
-    }
-    // The name came from an icon, so the label rules above cannot vouch for it.
-    if (isIconLabel(name)) {
-      return { id: gap.id, status: "skipped", detail: "icon-only control; pass --writes" };
+      return {
+        id: gap.id,
+        status: "skipped",
+        detail: `${risky.category} rule; opt in with: portolan policy allow-write --site ${context.site} ${JSON.stringify(name)}`,
+      };
     }
   }
 
@@ -233,7 +270,18 @@ async function recordOne(
     }
 
     const startedAt = new Date().toISOString();
+    substrate.blockedWrites(); // forget anything the page load tried
     const result = await substrate.act({ ref, do: "click" });
+    // What the click tried to send decides whether it writes, not its label.
+    const refused = substrate.blockedWrites();
+    if (refused.length > 0) {
+      const first = refused[0] as { method: string; url: string };
+      return {
+        id: gap.id,
+        status: "write",
+        detail: `sends ${first.method} ${new URL(first.url).pathname}${refused.length > 1 ? ` and ${refused.length - 1} more` : ""}`,
+      };
+    }
     if (!result.ok) {
       const message = "message" in result ? result.message : result.code;
       return {
@@ -271,7 +319,15 @@ async function recordOne(
       scope_id: randomUUID(),
       sid: `record-${Date.now()}`,
       intent: `Click ${name} on ${page}`,
-      effect: "read",
+      effect:
+        context.writes &&
+        result.ok &&
+        result.effects.some(
+          (effect) =>
+            effect.kind === "network" && !["GET", "HEAD", "OPTIONS"].includes(effect.method),
+        )
+          ? "write"
+          : "read",
       started_at: startedAt,
       ended_at: new Date().toISOString(),
       capability: gap.id,

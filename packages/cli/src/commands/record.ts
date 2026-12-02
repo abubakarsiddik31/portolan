@@ -7,6 +7,7 @@ import { type Trace, type TraceAct, TraceStore } from "@abubakarsiddiik/runtime"
 import { MapStore } from "@abubakarsiddiik/server";
 import {
   type Capability,
+  type CapabilityLedger,
   DEFAULT_RULES,
   readCapabilities,
   writeCapabilities,
@@ -95,6 +96,30 @@ function writeAllowed(gap: Capability, writes: string[] | undefined, all: boolea
  * find the control by role and accessible name, click it, and write the trace
  * with the capability id on it. A compile then covers exactly that capability.
  */
+/**
+ * The capabilities `runRecordGaps` records: missing ones of the wanted kinds
+ * (buttons by default), and controls excluded as writes that the policy now
+ * opts in, narrowed by `only` and `max`.
+ */
+export function recordableGaps(
+  ledger: CapabilityLedger,
+  input: Pick<RecordGapsInput, "site" | "policiesDir" | "kinds" | "only" | "max" | "writes">,
+): Capability[] {
+  const kinds = input.kinds ?? ["button"];
+  const policy =
+    input.policiesDir === undefined ? undefined : loadPolicy(input.site, input.policiesDir);
+  const allowed = (item: Capability) => writeAllowed(item, policy?.writes, input.writes === true);
+  const gaps = ledger.capabilities.filter(
+    (item) =>
+      // A control excluded as a write comes back once it is opted in.
+      (item.status === "missing" ||
+        (item.status === "excluded" && item.category === "write" && allowed(item))) &&
+      kinds.includes(item.trigger.kind) &&
+      (input.only === undefined || input.only.includes(item.id)),
+  );
+  return input.max === undefined ? gaps : gaps.slice(0, input.max);
+}
+
 export async function runRecordGaps(
   input: RecordGapsInput,
   deps: RecordDeps = {},
@@ -105,22 +130,13 @@ export async function runRecordGaps(
     throw new Error(`no capabilities.json for "${input.site}"; run \`portolan map build\` first`);
   }
 
-  const kinds = input.kinds ?? ["button"];
   const policy =
     input.policiesDir === undefined ? undefined : loadPolicy(input.site, input.policiesDir);
   const rules: PolicyRule[] = [...DEFAULT_RULES, ...(policy?.rules ?? [])];
   const states = knownStates(mapDir, input);
 
   const allowed = (item: Capability) => writeAllowed(item, policy?.writes, input.writes === true);
-  let gaps = ledger.capabilities.filter(
-    (item) =>
-      // A control excluded as a write comes back once it is opted in.
-      (item.status === "missing" ||
-        (item.status === "excluded" && item.category === "write" && allowed(item))) &&
-      kinds.includes(item.trigger.kind) &&
-      (input.only === undefined || input.only.includes(item.id)),
-  );
-  if (input.max !== undefined) gaps = gaps.slice(0, input.max);
+  const gaps = recordableGaps(ledger, input);
 
   const origin = input.baseUrl ?? states.origin;
   if (origin === undefined) throw new Error("record needs --base-url, or a map with an origin");

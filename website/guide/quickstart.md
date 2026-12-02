@@ -102,10 +102,8 @@ portolan init --site myapp --url http://localhost:3000 \
 # sign in twice, load the app read-only, report what a build will see
 portolan doctor --site
 
-portolan map build --maps ./.portolan/maps --site myapp \
-  --url http://localhost:3000 \
-  --start "npm run dev" \
-  --verify --publish
+# with the app running: discover, record the gaps, verify, publish
+portolan map auto
 ```
 
 `doctor --site` names what would break a build before you run one: a recipe
@@ -117,7 +115,8 @@ Discovery walks the live DOM, turns pages into states and links/forms into
 typed ops, and writes `draft.json`, `tasks.json`, and `capabilities.json` next
 to the map. It is read-only; forms are not submitted.
 
-Then work the capability ledger until it is complete:
+`map auto` is `map build`, `map record --gaps` and `map build --verify --publish` in
+one command. Then work the capability ledger until it is complete:
 
 ```bash
 portolan map coverage --site myapp --maps ./.portolan/maps

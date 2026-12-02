@@ -4,6 +4,24 @@ A map is learned, not hand-written. Portolan discovers what a site can do, turns
 each finding into a candidate op, and publishes only the ops that pass on a live
 run. No OpenAPI file or hand-authored JSON is required.
 
+## Map an app in one command
+
+```bash
+portolan init --site herbie --url http://localhost:3000 \
+  --login /sign-in --fill Email=APP_USER --fill Password=APP_PASSWORD --wait-for /dashboard
+portolan doctor --site
+portolan map auto
+```
+
+`map auto` runs the steps below in order, on the same files: it signs in again from
+the recipe if the session lapsed, discovers the app (`map build`), records a run for
+each control the crawl could not map in a browser that refuses writes (`map record
+--gaps`), then builds from both, verifies and publishes (`map build --verify
+--publish`). It ends with the coverage, the controls excluded as writes with the
+command to opt one in, and what to run next. A failed step can be rerun by hand.
+`--max-pages`, `--max-gaps`, `--wait-for` and `--settle-ms` pass through. The app must
+already be running.
+
 ## Start from the live app
 
 ```bash

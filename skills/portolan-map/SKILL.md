@@ -12,6 +12,40 @@ or exclude it with a written reason. Never invent an op.
 A capability is one user action: a navigation destination, a form submit, a
 button that opens a dialog, or a multi-step flow. A page is not a capability.
 
+## Set up once
+
+```bash
+portolan init --site <site> --url <app url>
+# for an app behind a sign-in: env var NAMES, never values
+portolan init --site <site> --url <app url> --login <sign-in path> \
+  --fill "Email=<USER_VAR>" --fill "Password=<PASSWORD_VAR>" --wait-for <signed-in path>
+portolan doctor --site
+```
+
+`doctor --site` signs in twice, loads the app read-only, and names what would
+break a build. Fix every `fail` before mapping.
+
+## Map in one go
+
+```bash
+portolan map auto
+```
+
+It signs in again if the session lapsed, discovers the app, records a run for
+each control the crawl could not map (in a browser that refuses writes),
+verifies, and publishes. A control whose click sends a write is excluded as
+`write`; record it only with the user's OK:
+
+```bash
+portolan policy allow-write --site <site> "<label>"
+portolan map auto
+```
+
+For pages that go quiet before their content arrives, add `--wait-for "<css>"`
+(or `text=<words>`), or raise `settleMs` in `.portolan/config.json`.
+
+Then close what `map auto` could not, with the loop below.
+
 ## The loop
 
 1. **Inventory from the codebase.** Read the routes, API handlers, forms,
@@ -25,13 +59,13 @@ button that opens a dialog, or a multi-step flow. A page is not a capability.
      --page <page> --kind button --name "<label>" --source code
    ```
 
-2. **Inventory from the live app.** Build or update the map. This crawls pages,
-   records links/forms/buttons, and writes the ledger:
+2. **Inventory from the live app.** `map auto` did this; after a change, build
+   or update the map. This crawls pages, records links/forms/buttons, and
+   writes the ledger:
 
    ```bash
    portolan map build --site <site> --maps ./.portolan/maps \
-     --url <app url> [--storage-state ./.portolan/state/auth.json] \
-     --verify --publish
+     --url <app url> --verify --publish
    ```
 
 3. **Read the gaps.** `capabilities.json` is the work queue:
@@ -49,6 +83,8 @@ button that opens a dialog, or a multi-step flow. A page is not a capability.
        --id <capability id> --status excluded --reason "deletes user data"
      ```
 
+   - A one-click control: `portolan map record --gaps --site <site> --only <id>`
+     records it in the read-only browser; rebuild to compile it.
    - Otherwise record one real run and let Portolan compile it. Your own
      browser is reconnaissance, not a trace; use Portolan's MCP browser tools
      for any run that must become an op:
@@ -79,9 +115,10 @@ button that opens a dialog, or a multi-step flow. A page is not a capability.
 - **Code is an inventory, not proof.** A code-derived capability stays
   `missing` until a verified op covers it or you exclude it.
 - **Never mark something mapped yourself.** Only `verify` promotes an op.
-- **Safe exploration.** Use a dedicated test account and a storage state from
-  `portolan auth login`. Never run delete, checkout, upgrade, sign-out, or
-  credit-spending actions. Exclude them with a reason.
+- **Safe exploration.** Use a dedicated test account, signed in by the
+  `init --login` recipe or `portolan auth login`. Never run delete, checkout,
+  upgrade, sign-out, or credit-spending actions. Exclude them with a reason. A
+  write is recorded only after `policy allow-write` with the user's OK.
 - **One run per capability.** Record the smallest successful run. Portolan
   lifts the cheapest tier (url → http → ui) and verifies it.
 - **Manual decisions survive updates.** A capability you set with

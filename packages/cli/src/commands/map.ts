@@ -1110,7 +1110,8 @@ export async function launchSubstrate(
   return { substrate, close: () => engine.close() };
 }
 
-async function startApp(command: string, baseUrl: string): Promise<{ stop: () => void }> {
+/** Run the app's start command and wait until it answers at `baseUrl`. */
+export async function startApp(command: string, baseUrl: string): Promise<{ stop: () => void }> {
   const child = spawn(command, {
     shell: true,
     stdio: "ignore",

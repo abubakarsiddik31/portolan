@@ -12,6 +12,7 @@ portolan <command> [options]
 | `portolan migrate [dir]` | Move a legacy root layout (`portolan.config.json`, `qa/`, `maps/`, …) into `.portolan/`. |
 | `portolan auth login` | Open a visible browser, sign in, and save a Playwright storage state; with `--fill`/`--script`, sign in unattended and save a recipe. |
 | `portolan auth refresh` | Replay a saved recipe and replace the session. `--wait-for <path\|css>` sets what signed in looks like, and is saved in the recipe. |
+| `portolan map auto` | Map the app in one go: sign in from the recipe if the session lapsed, discover `--url` (default `baseUrl`), record a run for each gap in a browser that refuses writes, then build from both, verify, and publish. `--max-pages`, `--max-gaps`, `--wait-for`, `--settle-ms`, `--json`. Exits 1 when nothing verified. |
 | `portolan map build` | Discover a URL and/or traces into a draft, verify, and publish. `--wait-for <css\|text=…>` and `--settle-ms <n>` (also on `map record`) tell it when a slow page is ready. |
 | `portolan map update` | Refresh an existing map and keep capabilities discovery did not see. |
 | `portolan map sync --since <ref>` | Re-check only the pages the changes since a git ref affect: scoped update, re-verify, repair a drifted locator, then diff coverage. `--dry-run`, `--fail-on`, `--markdown`. |

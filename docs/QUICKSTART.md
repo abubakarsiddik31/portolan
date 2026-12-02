@@ -77,23 +77,26 @@ runs a named op, and `view` / `act` / `read` are the fallback when no op fits.
 node packages/cli/dist/bin.js doctor
 ```
 
-`doctor` reports the browser, config, provider variables, and client configs.
+`doctor` reports the browser, config, and client configs; `doctor --site`
+also signs in and loads your app the way a build would.
 
 ## Build a map for your app
 
 The demo above uses a fixture map. For your own app, let Portolan discover it:
 
 ```bash
-portolan init --site myapp
+portolan init --site myapp --url http://localhost:3000
 
-# optional, for pages behind auth
-portolan auth login --url https://app.example/sign-in \
-  --out ./.portolan/state/auth.json
+# optional, for pages behind auth: how to sign in, from env vars
+portolan init --site myapp --url http://localhost:3000 \
+  --login /sign-in --fill Email=APP_USER --fill Password=APP_PASSWORD \
+  --wait-for /dashboard
 
-portolan map build --maps ./.portolan/maps --site myapp \
-  --url http://localhost:3000 \
-  --start "npm run dev" \
-  --verify --publish
+# sign in twice, load the app read-only, report what a build will see
+portolan doctor --site
+
+# with the app running: discover, record the gaps, verify, publish
+portolan map auto
 ```
 
 Discovery walks the live DOM, turns pages into states and links/forms into

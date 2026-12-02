@@ -33,6 +33,11 @@ export function createMappingTools(config: CliConfig, deps: MappingDeps = {}): M
 
   const storageState = process.env.PORTOLAN_STORAGE_STATE ?? config.storageState;
   const journalDir = dirname(config.traces);
+  // Slow pages settle the same way as from the CLI.
+  const readiness = {
+    ...(config.settleMs !== undefined ? { settleMs: config.settleMs } : {}),
+    ...(config.waitFor !== undefined ? { waitFor: config.waitFor } : {}),
+  };
 
   return {
     status: (site) =>
@@ -96,6 +101,7 @@ export function createMappingTools(config: CliConfig, deps: MappingDeps = {}): M
         ...(config.chrome !== undefined ? { chrome: config.chrome } : {}),
         ...(storageState !== undefined ? { storageState } : {}),
         headless: config.headless,
+        ...readiness,
       });
 
       const counts: Record<string, number> = {};
@@ -128,6 +134,7 @@ export function createMappingTools(config: CliConfig, deps: MappingDeps = {}): M
         ...(config.chrome !== undefined ? { chrome: config.chrome } : {}),
         ...(storageState !== undefined ? { storageState } : {}),
         headless: config.headless,
+        ...readiness,
       };
 
       void build(buildInput)

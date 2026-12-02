@@ -24,7 +24,7 @@ export type SiteDoctorInput = {
   /** How long the page gets to settle, in ms, and what a ready page shows. */
   settleMs?: number;
   waitFor?: string;
-  /** Flags the next `map build` needs to build what was checked (`--site`, `--config`). */
+  /** Flags the next `map auto` needs to map what was checked (`--site`, `--config`). */
   buildFlags?: string[];
 };
 
@@ -47,7 +47,7 @@ export type SiteDoctorDeps = {
 export type SiteDoctorReport = {
   ok: boolean;
   checks: DoctorCheck[];
-  /** The command to run next, when nothing failed. */
+  /** The command to run next (`map auto`), when nothing failed. */
   next?: string;
 };
 
@@ -70,12 +70,11 @@ export async function runSiteDoctor(
       checks,
       ...(ok && input.baseUrl !== undefined
         ? {
-            next: [
-              "portolan map build",
-              ...(input.buildFlags ?? []),
-              `--url ${input.baseUrl}`,
-              "--verify --publish",
-            ].join(" "),
+            // Sign in, discover, record the gaps, verify and publish, with
+            // the settings checked here.
+            next: ["portolan map auto", ...(input.buildFlags ?? []), `--url ${input.baseUrl}`].join(
+              " ",
+            ),
           }
         : {}),
     };

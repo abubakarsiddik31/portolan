@@ -1,5 +1,47 @@
 # @abubakarsiddiik/sources
 
+## 0.4.0
+
+### Minor Changes
+
+- e90ebe7: Features that reported success without proving it now check what they claim:
+  
+  - A `url` op with no postcondition (a discovered link) no longer verifies just because the navigation worked. Discovery gives each state marks (its main heading, or a named landmark; a URL template such as `/titles/:id` only once two visits agree), and such an op whose target state has marks must land there: a redirect away from the requested path, such as to sign-in, or another known state fails it. The first capture is checked at once and the page is settled only on a miss, so the `url` tier keeps its latency. Ops with their own postconditions, and states with no marks (as in maps published before this), behave as before.
+  - A page that looks like an error or not-found page contributes no ops; the crawl records a task saying so.
+  - Ops compiled from `map record --gaps` runs start in the state of the page they were recorded on. They used to start in `root` and fail with "needs root, found ...".
+  - A capability added by hand (`source: manual` or `code`) with status `missing` becomes `mapped` once a verified op covers it. An exclusion is kept.
+  - `map capability add --page` accepts a path (`/titles`) and stores the state it belongs to; an unknown page is refused with the state ids to use. `map record --gaps` also accepts a path in an older ledger.
+  - `map coverage` says "nothing discovered" or "only 1 control discovered" instead of 100% when the crawl saw next to nothing.
+  - `doctor` passes its clients check only when a client has an MCP server that runs Portolan for this project: this project's `.mcp.json` or entry in `~/.claude.json`, or a user-wide server. The word "portolan" elsewhere in a config file no longer counts.
+- 84fdf37: Removed features that returned empty or misleading results, so a failure is no longer mistaken for a finished step:
+  
+  - `map build --explore` is gone. It clicked buttons the crawl already listed, so with nothing discovered it found nothing, and it could click a write such as "New" or "Create". Use `map record --gaps` to click missing controls, and `--routes`/`--url` for pages only a button reaches. `discoverDom` no longer takes `explore`.
+  - `portolan compile` is gone. Compile traces with `map build --traces-dir <dir> --verify --publish`, which takes `--params`, `--outcome-checks` and `--verify-writes`. It differs in two ways: it builds the site's map instead of extending a `--map` file you name, and it does not capture a url op's post-state from the live page, so verification proves those ops. The `runCompile` export is removed.
+  - `portolan bench` is gone: it only ran from a source checkout. Use the bench package scripts there. The `runBench` export is removed.
+  - `doctor` no longer warns about model providers: no command uses one.
+  - `auth login` without a terminal no longer treats a URL change as a finished sign-in, which saved an empty session when the start URL redirected to the sign-in page. It needs `--wait-for <path|css>`, or `--fill`/`--script` to sign in unattended.
+  - `map capability add --kind link --target` is gone. Links come from the crawl; add an unreached route with `map build --routes` or `--url`.
+- 19b6b75: Tell Portolan when a slow page is ready. `--wait-for <css|text=…>` on `map build`, `map update`, `map sync`, `map record` and `doctor --site` (config `waitFor`) names what every ready page shows; a settle waits for it as well as for a quiet page, a page that never shows it is reported, and a selector the page cannot parse fails at once. `--settle-ms` (config `settleMs`) sets the settle budget, 8 s by default. MCP `open_url` takes `wait_for` for its first page, and the MCP runtime uses the config's `settleMs` and `waitFor`. `auth refresh --wait-for <path|css>` sets what signed in looks like and saves it in the recipe. The substrate gains `SubstrateOptions.waitFor`, `CallOptions.waitFor` for `goto`, and `unsettled.waitingFor`.
+
+### Patch Changes
+
+- a8b64b2: Pages are captured once they have loaded, not while they show a spinner. Settle now waits until no request the page renders from is in flight, as well as for the page to stop changing: a token refresh or a list call that takes longer than 750ms no longer gets the loading state captured as the page. Only requests the navigation or action caused count, so polls, long polls, event streams and third-party scripts do not hold it. This fixes empty crawls (`marks: []`, no controls), `map record --gaps` reporting `not_found`, MCP `view` returning 0 affordances, and the intermittent `no field "Email"` on `auth login --fill` against single-page apps.
+  
+  When a page still shows no controls, Portolan says why: still loading (with the requests it waited on), ended on a sign-in page, or controls in the DOM that the accessibility tree does not show. `map build` prints it per page, `map record` adds it to `not_found`, and MCP `view` adds a `no affordances:` line. The engine gains an optional `pending()` method and captures report a `clickable` count.
+  
+  A failed verification now says why each implementation failed (for example `ui: step 0: locator did not resolve`) instead of only `every impl failed`.
+- 39b99aa: `map record --gaps` decides whether a control writes by what its click sends, not by its label, and never writes to a shared environment by accident. It clicks in a browser that refuses any write the click causes (anything but GET, HEAD, OPTIONS and GraphQL queries to a GraphQL endpoint), from the click until a new document loads, so a save the page sends as it unloads, or a debounced one, is caught too. Page loads run as normal, and the page's own token refresh is let through, so the session holds. Telemetry beacons and other hosts' requests are refused without counting as the control's write, and service workers are blocked so they cannot carry a write past the guard. A control that tries to send one is reported as `write  sends POST /api/titles`, nothing reaches the server, and the capability is excluded as a write with the command to opt in. A button that opens a dialog or filters a list is recorded, where before a label such as "Add" or "Invite" was skipped. Icon-only controls are clicked the same way. Controls matching a destructive, cost, billing or session rule are still not clicked until opted in.
+  
+  `portolan policy allow-write --site <site> <label or capability id...>` opts controls in. The opt-ins are stored as `writes` in `policies/<site>.json`, and `record --gaps` then records them with the guard paused, in the same browser and session (a second browser would race a rotating refresh token). It refuses to create a policy file, which would start with no allowed hosts; run `init --url` first. A rebuild keeps a write exclusion until the control is opted in. `--writes` still opts every control in.
+  
+  The engine's `readOnly` option gains an `"actions"` mode (refuse only what an action causes), refused writes are kept for `drainBlocked()` / `Substrate.blockedWrites()`, and GraphQL queries pass in either read-only mode.
+- Updated dependencies [1065030]
+- Updated dependencies [9dd21f9]
+- Updated dependencies [a8b64b2]
+- Updated dependencies [19b6b75]
+- Updated dependencies [39b99aa]
+  - @abubakarsiddiik/substrate@0.5.0
+
 ## 0.3.1
 
 ### Patch Changes

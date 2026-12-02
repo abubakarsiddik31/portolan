@@ -85,24 +85,33 @@ operation fits.
 node packages/cli/dist/bin.js doctor
 ```
 
-`doctor` reports the browser, config, provider variables, and client configs.
+`doctor` reports the browser, config, and client configs.
 
 ## Build a map for your app
 
 The demo above uses a fixture map. For your own app, let Portolan discover it:
 
 ```bash
-portolan init --site myapp --url https://app.example
+portolan init --site myapp --url http://localhost:3000
 
-# optional, for pages behind auth
-portolan auth login --url https://app.example/sign-in \
-  --out ./.portolan/state/auth.json --wait-for /dashboard
+# optional, for pages behind auth: how to sign in, from env vars
+portolan init --site myapp --url http://localhost:3000 \
+  --login /sign-in --fill Email=APP_USER --fill Password=APP_PASSWORD \
+  --wait-for /dashboard
+
+# sign in twice, load the app read-only, report what a build will see
+portolan doctor --site
 
 portolan map build --maps ./.portolan/maps --site myapp \
   --url http://localhost:3000 \
   --start "npm run dev" \
   --verify --publish
 ```
+
+`doctor --site` names what would break a build before you run one: a recipe
+that does not sign in, a page that lands on the sign-in form or never stops
+loading, controls missing from the accessibility tree, hosts the policy
+blocks, and a refresh token that rotates.
 
 Discovery walks the live DOM, turns pages into states and links/forms into
 typed ops, and writes `draft.json`, `tasks.json`, and `capabilities.json` next

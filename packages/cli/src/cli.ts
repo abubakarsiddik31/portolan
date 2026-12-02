@@ -38,8 +38,9 @@ import { runServe } from "./commands/serve.js";
 import { formatStatus, mapStatus } from "./commands/status.js";
 import { runSync } from "./commands/sync.js";
 import { runVerify } from "./commands/verify.js";
-import { loadConfig } from "./config.js";
+import { CONFIG_FILE, loadConfig } from "./config.js";
 import { formatDoctor, runDoctor } from "./doctor.js";
+import { runSiteDoctor } from "./doctor-site.js";
 import { COMMAND_HELP } from "./help.js";
 
 const packageJson = JSON.parse(
@@ -68,7 +69,8 @@ Commands:
   verify                 verify a map's ops on a fresh session
   export-skills          export a portolan-<site> skill from a map
   qa <command>           local, agent-first QA (see: portolan qa --help)
-  doctor [--json]        diagnose the browser, config, and clients
+  doctor [--site]        diagnose the browser, config, and clients; --site signs in
+                         and loads the app the way a build would
 
 Common options:
   --config <path>        config file (default ./.portolan/config.json)
@@ -91,6 +93,7 @@ export type CliDeps = {
   verify?: typeof runVerify;
   exportSkills?: typeof runExportSkills;
   doctor?: typeof runDoctor;
+  siteDoctor?: typeof runSiteDoctor;
   out?: (line: string) => void;
   err?: (line: string) => void;
 };
@@ -121,19 +124,29 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
 
     switch (command) {
       case "init": {
+        const appUrl = stringFlag(args, "url");
+        if (appUrl !== undefined) checkAppUrl(appUrl);
+        // A --login path resolves against --url, or the baseUrl a first init saved.
+        const recipe = initRecipe(
+          args,
+          appUrl ?? savedBaseUrl(args.positional[0] ?? process.cwd()),
+        );
         const result = (deps.init ?? runInit)({
           ...(args.positional[0] !== undefined ? { dir: args.positional[0] } : {}),
           ...(stringFlag(args, "site") !== undefined ? { site: stringFlag(args, "site") } : {}),
-          ...(stringFlag(args, "url") !== undefined ? { url: stringFlag(args, "url") } : {}),
+          ...(appUrl !== undefined ? { url: appUrl } : {}),
+          ...(recipe !== undefined ? { recipe } : {}),
           force: booleanFlag(args, "force"),
         });
         out(`initialized ${result.dir}`);
         for (const file of result.files) out(`  wrote ${file}`);
         for (const file of result.skipped) out(`  kept  ${file}`);
-        if (stringFlag(args, "url") === undefined) {
+        if (appUrl === undefined) {
           out(
             `the site policy allows no hosts yet; allow your app with: portolan policy allow --site ${result.config.site} <host>`,
           );
+        } else {
+          out("next: portolan doctor --site");
         }
         return 0;
       }
@@ -829,7 +842,44 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       }
 
       case "doctor": {
-        const report = (deps.doctor ?? runDoctor)();
+        let report = (deps.doctor ?? runDoctor)();
+        if (args.flags.site !== undefined) {
+          const configPath = stringFlag(args, "config");
+          const config = loadConfig(configPath);
+          const siteName = stringFlag(args, "site") ?? config.site;
+          // The session a build would use, in the order map build reads it.
+          const storageState =
+            stringFlag(args, "storage-state") ??
+            process.env.PORTOLAN_STORAGE_STATE ??
+            config.storageState;
+          const baseUrl = stringFlag(args, "base-url") ?? config.baseUrl;
+          const chrome = stringFlag(args, "chrome") ?? config.chrome;
+          const site = await (deps.siteDoctor ?? runSiteDoctor)(
+            {
+              site: siteName,
+              policiesDir: config.policies,
+              headless: booleanFlag(args, "headed") ? false : config.headless,
+              ...(baseUrl !== undefined ? { baseUrl } : {}),
+              ...(storageState !== undefined ? { storageState } : {}),
+              ...(chrome !== undefined ? { chrome } : {}),
+              // So the next command builds what was checked.
+              buildFlags: [
+                ...(configPath !== undefined ? ["--config", configPath] : []),
+                ...(stringFlag(args, "site") !== undefined ? ["--site", siteName] : []),
+                ...(stringFlag(args, "storage-state") !== undefined
+                  ? ["--storage-state", stringFlag(args, "storage-state") as string]
+                  : []),
+              ],
+            },
+            { log: err },
+          );
+          const ok = report.ok && site.ok;
+          report = {
+            ok,
+            checks: [...report.checks, ...site.checks],
+            ...(ok && site.next !== undefined ? { next: site.next } : {}),
+          };
+        }
         out(booleanFlag(args, "json") ? JSON.stringify(report, null, 2) : formatDoctor(report));
         return report.ok ? 0 : 1;
       }
@@ -843,6 +893,73 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     err(`error: ${(error as Error).message}`);
     return 1;
   }
+}
+
+/** An app URL a browser can open: http or https, with a host. */
+function checkAppUrl(value: string): void {
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(value);
+  } catch {
+    parsed = undefined;
+  }
+  if (
+    parsed === undefined ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.host.length === 0
+  ) {
+    throw new Error(`--url ${value} must be an http(s) URL, like http://localhost:3000`);
+  }
+}
+
+/** The baseUrl in a project's existing config, if it has one. */
+function savedBaseUrl(root: string): string | undefined {
+  const path = join(root, CONFIG_FILE);
+  return existsSync(path) ? loadConfig(path).baseUrl : undefined;
+}
+
+/**
+ * The sign-in recipe `init --login` saves: what `auth login --fill` would
+ * replay, without signing in. `--login` may be a path on `--url`.
+ */
+function initRecipe(
+  args: ReturnType<typeof parseArgs>,
+  appUrl: string | undefined,
+): AuthRecipe | undefined {
+  const login = stringFlag(args, "login");
+  const fills = listFlag(args, "fill");
+  const script = stringFlag(args, "script");
+  const submit = stringFlag(args, "submit");
+  const waitFor = stringFlag(args, "wait-for");
+  if (login === undefined) {
+    if (fills.length > 0 || script !== undefined || submit !== undefined || waitFor !== undefined) {
+      throw new Error(
+        "--fill, --submit, --script and --wait-for describe a sign-in; add --login <sign-in page>",
+      );
+    }
+    return undefined;
+  }
+  if (fills.length === 0 && script === undefined) {
+    throw new Error(
+      "init --login needs --fill Label=ENV_VAR (repeatable) or --script <file>; to sign in by hand, run portolan auth login",
+    );
+  }
+  let url: string;
+  try {
+    url = new URL(login, appUrl).href;
+  } catch {
+    throw new Error(`--login ${login} is a path; add --url <app url>, or give a full URL`);
+  }
+  if (!/^https?:$/.test(new URL(url).protocol)) {
+    throw new Error(`--login ${login} must be a path or an http(s) URL`);
+  }
+  return {
+    url,
+    ...(fills.length > 0 ? { fills: fills.map(parseFill) } : {}),
+    ...(submit !== undefined ? { submit } : {}),
+    ...(script !== undefined ? { script: resolve(script) } : {}),
+    ...(waitFor !== undefined ? { wait_for: waitFor } : {}),
+  };
 }
 
 /** `7d`, `12h`, or `30m` as milliseconds. */

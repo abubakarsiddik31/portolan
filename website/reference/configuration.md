@@ -62,7 +62,7 @@ older one.
 }
 ```
 
-`portolan init` writes this file with the defaults for the chosen site.
+`portolan init` writes this file with the defaults for the chosen site. `--url` also sets `baseUrl`; `--login` sets `storageState` to `.portolan/state/auth.json` and saves a sign-in recipe beside it (env var names only), which `doctor --site`, `auth refresh` and the map commands replay.
 
 ## Precedence
 

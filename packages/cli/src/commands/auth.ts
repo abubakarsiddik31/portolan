@@ -38,6 +38,8 @@ export type AuthLoginInput = {
    * The recipe is saved next to the session so `auth refresh` can replay it.
    */
   recipe?: AuthRecipe;
+  /** Default: headless with a recipe, visible for a person. */
+  headless?: boolean;
 };
 
 export type AuthLoginDeps = {
@@ -84,7 +86,7 @@ export async function runAuthLogin(
 
   const engine = await (deps.launch ?? PlaywrightEngine.launch)({
     executablePath: executablePath ?? "chrome",
-    headless: input.recipe !== undefined,
+    headless: input.headless ?? input.recipe !== undefined,
   });
 
   try {
@@ -167,7 +169,7 @@ export function readRecipe(out: string): AuthRecipe | undefined {
 
 /** Sign in again with the saved recipe and replace the session. */
 export async function runAuthRefresh(
-  input: { out: string; chrome?: string },
+  input: { out: string; chrome?: string; headless?: boolean },
   deps: AuthLoginDeps = {},
 ): Promise<AuthLoginResult> {
   const recipe = readRecipe(input.out);
@@ -183,6 +185,7 @@ export async function runAuthRefresh(
       out: input.out,
       recipe,
       ...(input.chrome !== undefined ? { chrome: input.chrome } : {}),
+      ...(input.headless !== undefined ? { headless: input.headless } : {}),
     },
     deps,
   );

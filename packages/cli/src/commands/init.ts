@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { PORTOLAN_DIR } from "@abubakarsiddiik/protocol";
 
@@ -11,15 +11,24 @@ import {
   mergeConfig,
 } from "../config.js";
 import { MAP_SKILL, USAGE_SKILL } from "../skills.js";
+import type { AuthRecipe } from "./auth-recipe.js";
 
 export type InitOptions = {
   /** Project root. Defaults to the working directory. */
   dir?: string;
   site?: string;
-  /** The app's URL. Its host seeds the site policy's `allow` list. */
+  /** The app's URL: the config's `baseUrl`, and its host seeds the site policy's `allow` list. */
   url?: string;
+  /**
+   * How to sign in without a person, saved beside the session file so `doctor
+   * --site`, `auth refresh` and a build can sign in. Init does not sign in.
+   */
+  recipe?: AuthRecipe;
   force?: boolean;
 };
+
+/** Where `auth login` saves the session, and where init points the config. */
+export const DEFAULT_STORAGE_STATE = `${PORTOLAN_DIR}/state/auth.json`;
 
 export type InitResult = {
   /** The project root. */
@@ -62,6 +71,11 @@ export function runInit(options: InitOptions = {}): InitResult {
     ...existing,
     ...merged,
     ...(options.site !== undefined ? { site: options.site } : {}),
+    ...(options.url !== undefined ? { baseUrl: options.url } : {}),
+    // A recipe signs in to a session file; the map commands read it from here.
+    ...(options.recipe !== undefined && merged.storageState === undefined
+      ? { storageState: DEFAULT_STORAGE_STATE }
+      : {}),
   } as CliConfig;
 
   const site = config.site;
@@ -96,6 +110,16 @@ export function runInit(options: InitOptions = {}): InitResult {
 
   mkdirSync(join(root, config.maps, site), { recursive: true });
   mkdirSync(join(root, config.skills), { recursive: true });
+
+  if (options.recipe !== undefined && config.storageState !== undefined) {
+    // Env var names only: the values are read when the recipe runs. Always
+    // written: --login is the request to replace it, and --force would also
+    // reset the policy's allow list.
+    const recipePath = `${resolve(root, config.storageState)}.recipe.json`;
+    mkdirSync(join(recipePath, ".."), { recursive: true });
+    writeFileSync(recipePath, `${JSON.stringify(options.recipe, null, 2)}\n`, "utf8");
+    files.push(recipePath);
+  }
 
   write(join(root, config.skills, "portolan-map", "SKILL.md"), MAP_SKILL);
   write(join(root, config.skills, "portolan", "SKILL.md"), USAGE_SKILL);

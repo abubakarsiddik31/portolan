@@ -1031,6 +1031,23 @@ describe("build journal", () => {
   });
 });
 
+describe("map build on a published map", () => {
+  it("does not call an open op unseen when the crawl still sees its link", async () => {
+    const dir = tempDir();
+    const input = {
+      site: "app",
+      mapsDir: dir,
+      url: "http://app.test/",
+      verify: true,
+      verifyWrites: false,
+      publish: true,
+    };
+    await runMapBuild(input, { substrate, verify });
+    const again = await runMapBuild({ ...input, publish: false }, { substrate, verify });
+    expect(again.draft.tasks.filter((task) => task.kind === "restore_op")).toEqual([]);
+  });
+});
+
 describe("map build --wait-for", () => {
   it("verifies on pages settled the way the crawl settled them", async () => {
     const dir = tempDir();

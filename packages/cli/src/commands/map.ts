@@ -405,8 +405,16 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
 
     if (existing !== undefined) {
       const seen = new Set(draft.proposals.map((proposal) => proposal.op.name));
+      // The crawl does not propose a link to a state the map already opens,
+      // but it records the link: an open op whose target is still linked was seen.
+      const linked = new Set(
+        (discovery?.surface ?? []).flatMap((action) =>
+          action.kind === "link" && action.target !== undefined ? [action.target] : [],
+        ),
+      );
       for (const op of existing.ops) {
         if (seen.has(op.name)) continue;
+        if (op.effect === "read" && op.to.some((state) => linked.has(state))) continue;
         draft.tasks.push({
           id: `task_${draft.tasks.length + 1}`,
           kind: "restore_op",

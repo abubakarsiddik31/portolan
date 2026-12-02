@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { findChrome } from "./chrome.js";
 import type { Snapshot } from "./engine.js";
-import { BrowserHandle, PlaywrightEngine } from "./playwright-engine.js";
+import { BrowserHandle, isGraphqlQuery, PlaywrightEngine } from "./playwright-engine.js";
 
 const PAGE = `<!doctype html>
 <html lang="en">
@@ -513,4 +513,25 @@ describe.skipIf(!ENABLED)("playwright engine, rotating session", () => {
       await new Promise<void>((resolve) => rotating.close(() => resolve()));
     }
   }, 60_000);
+});
+
+describe("isGraphqlQuery", () => {
+  const endpoint = "https://app.test/graphql";
+  const body = (query: string) => JSON.stringify({ query });
+
+  it("lets a GraphQL query to a GraphQL endpoint through, and nothing else", () => {
+    expect(isGraphqlQuery(endpoint, body("query Titles { titles { id } }"))).toBe(true);
+    expect(isGraphqlQuery(endpoint, body("{ titles { id } }"))).toBe(true);
+    expect(isGraphqlQuery(endpoint, body("mutation Add { addTitle { id } }"))).toBe(false);
+    // A mutation after a fragment, minified: still a write.
+    expect(
+      isGraphqlQuery(endpoint, body("fragment F on T{id}\nmutation($n:String!){add(n:$n){...F}}")),
+    ).toBe(false);
+    expect(
+      isGraphqlQuery(endpoint, JSON.stringify([{ query: "{ a }" }, { query: "mutation { b }" }])),
+    ).toBe(false);
+    // A REST body that happens to have a query field is not GraphQL.
+    expect(isGraphqlQuery("https://app.test/api/saved-searches", body("status:open"))).toBe(false);
+    expect(isGraphqlQuery(endpoint, undefined)).toBe(false);
+  });
 });

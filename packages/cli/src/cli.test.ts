@@ -257,6 +257,37 @@ describe("map capability", () => {
   });
 });
 
+describe("policy allow-write", () => {
+  it("adds controls to the policy's writes once", async () => {
+    const dir = tempDir();
+    const config = join(dir, "config.json");
+    writeFileSync(config, JSON.stringify({ site: "app", policies: join(dir, "policies") }));
+    const run = async (...controls: string[]) => {
+      const result = capture();
+      const code = await main(["policy", "allow-write", "--config", config, ...controls], {
+        out: result.out,
+        err: result.err,
+      });
+      return { code, text: result.lines.join("\n") };
+    };
+
+    const refused = await run("New Title");
+    expect(refused.code).toBe(1);
+    expect(refused.text).toContain("portolan init --site app --url");
+
+    mkdirSync(join(dir, "policies"), { recursive: true });
+    writeFileSync(
+      join(dir, "policies", "app.json"),
+      JSON.stringify({ site: "app", allow: ["app.test"] }),
+    );
+    expect((await run("New Title", "new title")).text).toContain('writes allowed for "New Title"');
+    expect((await run("new title")).text).toContain("already allowed to write");
+    const policy = JSON.parse(readFileSync(join(dir, "policies", "app.json"), "utf8"));
+    expect(policy.writes).toEqual(["New Title"]);
+    expect(policy.allow).toEqual(["app.test"]);
+  });
+});
+
 describe("config", () => {
   it("returns the defaults when the file is missing", () => {
     expect(loadConfig(join(tempDir(), "nope.json"))).toMatchObject({ site: "site", port: 4200 });

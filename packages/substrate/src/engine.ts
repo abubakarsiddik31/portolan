@@ -78,6 +78,12 @@ export type Snapshot = {
   domFallback?: string;
 };
 
+/** A state-changing request a read-only engine refused to send. */
+export type BlockedWrite = {
+  method: string;
+  url: string;
+};
+
 /** A request the page is still waiting on. */
 export type PendingRequest = {
   url: string;
@@ -211,5 +217,13 @@ export interface Engine {
    * on this so it does not capture a spinner as the page.
    */
   pending?(): PendingRequest[];
+  /**
+   * The writes a read-only engine refused since the last call, and forgets
+   * them. A control whose click lands here sends a write: that is how a
+   * write is told from a read by what it does, not by its label.
+   */
+  drainBlocked?(): BlockedWrite[];
+  /** Let actions' writes through, or refuse them again, in an `"actions"` read-only engine. */
+  allowWrites?(allowed: boolean): void;
   close(): Promise<void>;
 }

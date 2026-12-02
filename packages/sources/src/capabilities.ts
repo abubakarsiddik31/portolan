@@ -157,6 +157,11 @@ export function buildCapabilities(input: BuildCapabilitiesInput): CapabilityLedg
       } else if (action.disabled === true) {
         status = "unavailable";
         precondition = `disabled on ${action.page} in this data`;
+      } else if (previousItem?.status === "excluded" && previousItem.category === "write") {
+        // record --gaps saw it send a write; that stands until it is opted in.
+        status = "excluded";
+        reason = previousItem.reason;
+        category = "write";
       }
 
       next.set(id, {

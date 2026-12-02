@@ -118,7 +118,8 @@ be mapped or run unattended.
     { "category": "cost", "request": "POST */ask/stream*", "reason": "LLM call" },
     { "category": "destructive", "label": "\\bdelete\\b" },
     { "category": "dev-only", "label": "^Open Tanstack query devtools$" }
-  ]
+  ],
+  "writes": ["New Title"]
 }
 ```
 
@@ -132,6 +133,11 @@ be mapped or run unattended.
 - A recorded op whose run fired a `cost` or `destructive` request is marked
   `write` (or `irreversible` for a `ui` op) and is not verified unless
   `map build --allow-cost` is passed.
+- `writes` lists controls, by capability id or exact label, whose writes
+  `map record --gaps` may record. It clicks every other control in a browser
+  that refuses writes, and excludes one that sends a write as `category: write`
+  with the request it tried. `portolan policy allow-write --site app "New Title"`
+  adds one.
 
 ## Not in the config file
 

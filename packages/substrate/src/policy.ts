@@ -11,6 +11,12 @@ export type EgressPolicy = {
   deny?: string[];
   /** What must not be mapped or run unattended, matched on label and/or request. */
   rules?: PolicyRule[];
+  /**
+   * Controls whose writes may be recorded and verified, by capability id or
+   * exact label (case-insensitive). Everything else that sends a write is
+   * excluded as one. See `portolan policy allow-write`.
+   */
+  writes?: string[];
 };
 
 /**
@@ -159,6 +165,7 @@ export function loadPolicy(site: string, dir = "policies"): EgressPolicy | undef
     allow?: unknown;
     deny?: unknown;
     rules?: unknown;
+    writes?: unknown;
   };
 
   if (parsed.site !== undefined && parsed.site !== site) {
@@ -176,11 +183,19 @@ export function loadPolicy(site: string, dir = "policies"): EgressPolicy | undef
     throw new Error(`policy "${site}" deny must be an array of strings`);
   }
 
+  if (
+    parsed.writes !== undefined &&
+    (!Array.isArray(parsed.writes) || !parsed.writes.every((value) => typeof value === "string"))
+  ) {
+    throw new Error(`policy "${site}" writes must be an array of strings`);
+  }
+
   return {
     site,
     allow: parsed.allow as string[],
     ...(parsed.deny !== undefined ? { deny: parsed.deny as string[] } : {}),
     ...(parsed.rules !== undefined ? { rules: parseRules(site, parsed.rules) } : {}),
+    ...(parsed.writes !== undefined ? { writes: parsed.writes as string[] } : {}),
   };
 }
 

@@ -170,6 +170,36 @@ describe.skipIf(!ENABLED)("settle on a signed-in SPA (#196)", () => {
     expect(emptyReason(view)?.code).toBe("no_controls");
   }, 30_000);
 
+  it("refuses the write a click sends, but not the page's own token refresh", async () => {
+    const engine = await PlaywrightEngine.launch({
+      executablePath: CHROME as string,
+      readOnly: "actions",
+    });
+    engines.push(engine);
+    const substrate = new Substrate(engine);
+    await signIn(substrate, base);
+    const writesBefore = app?.spa.writes.length ?? 0;
+
+    // The refresh POST on load goes through, so the page renders.
+    const view = await substrate.goto(`${base}/titles`);
+    expect(names(view)).toContain("New Title");
+    substrate.blockedWrites();
+
+    await substrate.act({ ref: refFor(view, "button", "New Title"), do: "click" });
+    const refused = substrate.blockedWrites();
+    expect(refused.map((write) => `${write.method} ${new URL(write.url).pathname}`)).toEqual([
+      "POST /api/v1/titles",
+    ]);
+    expect(app?.spa.writes.length).toBe(writesBefore);
+
+    // An opted-in control pauses the guard: the same click now writes.
+    substrate.allowWrites(true);
+    const again = substrate.state() ?? view;
+    await substrate.act({ ref: refFor(again, "button", "New Title"), do: "click" });
+    expect(app?.spa.writes.length).toBe(writesBefore + 1);
+    substrate.allowWrites(false);
+  }, 60_000);
+
   it("says a signed-out page ended on sign-in", async () => {
     const { substrate } = await open();
     const view = await substrate.goto(`${base}/titles`);

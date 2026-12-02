@@ -15,6 +15,7 @@ import { isActionableRole } from "./affordances.js";
 import { findAuthExpression } from "./auth.js";
 import {
   type Action,
+  type BlockedWrite,
   type DispatchResult,
   type DownloadInfo,
   type Effect,
@@ -73,11 +74,14 @@ export type PlaywrightEngineOptions = {
    */
   saveStorageState?: boolean;
   /**
-   * Abort every request whose method can change server state (anything but
-   * GET, HEAD, and OPTIONS). A read-only guard that holds whatever the page's
-   * own script tries. Apps that read over POST, such as GraphQL, need it off.
+   * Abort requests whose method can change server state (anything but GET,
+   * HEAD, and OPTIONS), except GraphQL queries. `true` holds whatever the
+   * page's own script tries, page loads included. `"actions"` lets page loads
+   * run (a token refresh is a POST) and refuses only what a dispatched action
+   * causes, until the next navigation: how `record` tells a write from a read
+   * by what a click sends. Refused writes are kept for `drainBlocked`.
    */
-  readOnly?: boolean;
+  readOnly?: boolean | "actions";
   /**
    * Tags the browser's command line so `reapOrphans` can find it after this
    * process dies without a graceful close.
@@ -241,6 +245,49 @@ const LEAN_ARGS = [
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
+ * A GraphQL read sent over POST, which read-only lets through: the request
+ * goes to a GraphQL endpoint (a path with "graphql") and every operation's
+ * document is a query. Any mention of `mutation` or `subscription` makes it
+ * a write, which errs toward refusing a read rather than sending a write.
+ */
+export function isGraphqlQuery(url: string, body: string | null | undefined): boolean {
+  if (body === null || body === undefined) return false;
+  try {
+    if (!/graphql/i.test(new URL(url).pathname)) return false;
+    const parsed = JSON.parse(body) as unknown;
+    const operations = Array.isArray(parsed) ? parsed : [parsed];
+    return (
+      operations.length > 0 &&
+      operations.every((operation) => {
+        const query = (operation as { query?: unknown } | null)?.query;
+        return (
+          typeof query === "string" &&
+          /^\s*(#[^\n]*\n\s*)*(query\b|\{|fragment\b)/.test(query) &&
+          !/\b(mutation|subscription)\b/i.test(query)
+        );
+      })
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** A token refresh or sign-in call a page makes on its own; never the control's write. */
+const AUTH_PATH = /(^|\/)(auth|oauth2?|token|refresh|session|sessions|login|sign-?in)(\/|$)/i;
+
+/** The last two labels of a host, or the whole host for an IP or localhost. */
+function siteOfHost(url: string): string | undefined {
+  try {
+    const host = new URL(url).hostname;
+    if (/^[\d.]+$/.test(host) || host.includes(":")) return host;
+    const labels = host.split(".");
+    return labels.length <= 2 ? host : labels.slice(-2).join(".");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * One Chrome process that several engines can open contexts in. Every launch
  * of the real Chrome costs a process, so a run that needs many isolated
  * sessions should launch once and open a context per run.
@@ -289,6 +336,12 @@ export class PlaywrightEngine implements Engine {
   private readonly inflight = new Map<string, Inflight>();
   /** When the latest navigation or action started. */
   private kickAt = 0;
+  /** Writes the read-only route refused, until drained. */
+  private blocked: BlockedWrite[] = [];
+  /** In `readOnly: "actions"`, raised by a dispatch and lowered by a new document. */
+  private actionGuard:
+    | { on: boolean; paused: boolean; actions: boolean; pageSite?: string }
+    | undefined;
   /** When the latest caused request ended. */
   private causedEndAt = 0;
   private apiMark = 0;
@@ -320,19 +373,52 @@ export class PlaywrightEngine implements Engine {
 
     let context: BrowserContext | undefined;
     let page: Page;
+    const blocked: BlockedWrite[] = [];
+    // In "actions" mode the guard is up only between a dispatch and the next
+    // committed document; `paused` lets an opted-in write through.
+    const guard: { on: boolean; paused: boolean; actions: boolean; pageSite?: string } = {
+      on: options.readOnly === true,
+      paused: false,
+      actions: options.readOnly === "actions",
+    };
     let cdp: CDPSession;
     let downloadDir: string;
     try {
       context = await browser.newContext({
         acceptDownloads: true,
+        // A service worker's own fetches bypass context.route, so a read-only
+        // browser must not run one: a click's write would reach the server.
+        ...(options.readOnly !== undefined && options.readOnly !== false
+          ? { serviceWorkers: "block" as const }
+          : {}),
         ...(options.storageState !== undefined ? { storageState: options.storageState } : {}),
       });
-      if (options.readOnly === true) {
-        await context.route("**/*", (route) =>
-          SAFE_METHODS.has(route.request().method())
-            ? route.continue()
-            : route.abort("blockedbyclient"),
-        );
+      if (options.readOnly === true || options.readOnly === "actions") {
+        await context.route("**/*", (route) => {
+          const request = route.request();
+          const method = request.method();
+          if (
+            !guard.on ||
+            guard.paused ||
+            SAFE_METHODS.has(method) ||
+            isGraphqlQuery(request.url(), request.postData())
+          ) {
+            return route.continue();
+          }
+          // The page's own token refresh, even one a click's API call set off,
+          // keeps the session; refusing it would sign the browser out.
+          if (guard.actions && AUTH_PATH.test(new URL(request.url()).pathname)) {
+            return route.continue();
+          }
+          // Telemetry beacons and other hosts' requests are refused but are not
+          // the control's write, so they do not make it one.
+          const own =
+            request.resourceType() !== "ping" &&
+            guard.pageSite !== undefined &&
+            siteOfHost(request.url()) === guard.pageSite;
+          if (guard.actions && own) blocked.push({ method, url: request.url() });
+          return route.abort("blockedbyclient");
+        });
       }
       page = await context.newPage();
       cdp = await context.newCDPSession(page);
@@ -355,6 +441,22 @@ export class PlaywrightEngine implements Engine {
 
     if (typeof options.storageState === "string" && options.saveStorageState !== false) {
       engine.sessionPath = options.storageState;
+    }
+    engine.blocked = blocked;
+    if (options.readOnly === "actions") {
+      engine.actionGuard = guard;
+      // The action ends when a new document commits (a link, a form's GET):
+      // writes the old page sends while it unloads are still refused, and the
+      // new page loads freely, its token refresh included. A same-document
+      // route change is not a new document and keeps the guard up.
+      void cdp.send("Page.enable").catch(() => {});
+      cdp.on("Page.frameNavigated", (event) => {
+        const frame = (event as unknown as { frame: { parentId?: string; url: string } }).frame;
+        if (frame.parentId === undefined) {
+          guard.on = false;
+          guard.pageSite = siteOfHost(frame.url);
+        }
+      });
     }
 
     page.on("framenavigated", (frame) => {
@@ -495,6 +597,19 @@ export class PlaywrightEngine implements Engine {
     };
   }
 
+  drainBlocked(): BlockedWrite[] {
+    return this.blocked.splice(0);
+  }
+
+  /**
+   * In `readOnly: "actions"`, let the next actions' writes through (an
+   * opted-in control) or refuse them again. The same browser and session
+   * either way: a second browser would race a rotating refresh token.
+   */
+  allowWrites(allowed: boolean): void {
+    if (this.actionGuard !== undefined) this.actionGuard.paused = allowed;
+  }
+
   pending(): PendingRequest[] {
     const now = Date.now();
     const pending: PendingRequest[] = [];
@@ -518,6 +633,10 @@ export class PlaywrightEngine implements Engine {
 
   async dispatch(action: Action): Promise<DispatchResult> {
     this.kickAt = Date.now();
+    if (this.actionGuard !== undefined) {
+      this.actionGuard.on = true;
+      this.actionGuard.pageSite ??= siteOfHost(this.page.url());
+    }
     const beforeUrl = this.page.url();
     const beforeDoc = this.doc;
     const networkMark = this.networkSeq;

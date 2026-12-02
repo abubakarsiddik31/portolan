@@ -19,6 +19,11 @@ export type AuthRecipe = {
   /** What signed in looks like: a path the URL reaches, or a CSS selector. */
   wait_for?: string;
   /**
+   * The path the sign-in form was on when the recipe last ran. It differs from
+   * `url`'s when the app redirects to its sign-in page.
+   */
+  login_path?: string;
+  /**
    * The app rotates its refresh token on every use (a single-use cookie), seen
    * when signing in. Verification then runs one browser at a time, since
    * parallel browsers from one saved session would spend each other's token.
@@ -40,15 +45,19 @@ export function reloginFor(
     return recipe.script === undefined
       ? undefined
       : {
-          loginPath: new URL(recipe.url).pathname,
+          loginPath: recipe.login_path ?? new URL(recipe.url).pathname,
           fields: [],
-          replay: () => replayRecipe(recipe, engine, substrate(), env),
+          replay: async () => {
+            await replayRecipe(recipe, engine, substrate(), env);
+          },
         };
   }
   return {
-    loginPath: new URL(recipe.url).pathname,
+    loginPath: recipe.login_path ?? new URL(recipe.url).pathname,
     fields: recipe.fills.map((fill) => fill.name),
-    replay: () => replayRecipe(recipe, engine, substrate(), env),
+    replay: async () => {
+      await replayRecipe(recipe, engine, substrate(), env);
+    },
   };
 }
 
@@ -91,7 +100,7 @@ export async function replayRecipe(
   engine: PlaywrightEngine,
   substrate: Substrate,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<void> {
+): Promise<{ loginPath: string }> {
   if (recipe.script !== undefined) {
     const mod = (await import(pathToFileURL(recipe.script).href)) as {
       default?: (page: unknown) => Promise<void>;
@@ -101,8 +110,10 @@ export async function replayRecipe(
     }
     const run = mod.default;
     await engine.navigate(recipe.url);
+    const scriptLoginPath = new URL(engine.url()).pathname;
     await engine.withPage(async (page) => run(page));
-    return;
+    await waitForSignedIn(recipe, engine);
+    return { loginPath: scriptLoginPath };
   }
 
   const fills = recipe.fills ?? [];
@@ -158,22 +169,7 @@ export async function replayRecipe(
 
   let after = await substrate.settle();
   if (recipe.wait_for !== undefined) {
-    const waitFor = recipe.wait_for;
-    const reached = async () => {
-      if (waitFor.startsWith("/")) {
-        const path = new URL(engine.url()).pathname;
-        const trim = (value: string) => (value.length > 1 ? value.replace(/\/+$/, "") : value);
-        return trim(path) === trim(waitFor);
-      }
-      return engine.withPage(async (page) => (await page.$(waitFor)) !== null).catch(() => false);
-    };
-    const deadline = Date.now() + 30_000;
-    while (!(await reached()) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    if (!(await reached())) {
-      throw new Error(`sign-in did not reach ${waitFor} within 30s`);
-    }
+    await waitForSignedIn(recipe, engine);
     after = await substrate.settle();
   }
   // Still on the sign-in page with the fields in front of you means it did not
@@ -191,6 +187,31 @@ export async function replayRecipe(
       `sign-in did not complete; the page still shows the form${alert !== undefined ? ` (${alert.name.slice(0, 120)})` : ""}`,
     );
   }
+  return { loginPath };
+}
+
+/**
+ * Wait for the recipe's `wait_for`: a path on the app's own origin (an
+ * identity provider's page with the same path does not count), or a CSS
+ * selector on the page.
+ */
+async function waitForSignedIn(recipe: AuthRecipe, engine: PlaywrightEngine): Promise<void> {
+  const waitFor = recipe.wait_for;
+  if (waitFor === undefined) return;
+  const app = new URL(recipe.url).origin;
+  const trim = (value: string) => (value.length > 1 ? value.replace(/\/+$/, "") : value);
+  const reached = async () => {
+    if (waitFor.startsWith("/")) {
+      const here = new URL(engine.url());
+      return here.origin === app && trim(here.pathname) === trim(waitFor);
+    }
+    return engine.withPage(async (page) => (await page.$(waitFor)) !== null).catch(() => false);
+  };
+  const deadline = Date.now() + 30_000;
+  while (!(await reached()) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  if (!(await reached())) throw new Error(`sign-in did not reach ${waitFor} within 30s`);
 }
 
 function findField(

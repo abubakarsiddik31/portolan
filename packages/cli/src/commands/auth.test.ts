@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { authStatePath, parseEnvironments } from "@abubakarsiddiik/qa";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { authStatusLines, resolveLoginTarget, runAuthLogin } from "./auth.js";
+import { authStatusLines, refreshCookies, resolveLoginTarget, runAuthLogin } from "./auth.js";
 
 const dirs: string[] = [];
 
@@ -295,5 +295,24 @@ describe("resolveLoginTarget and authStatusLines", () => {
       /qa\/member\s+no session\s+portolan auth login --env qa --profile member/,
     );
     expect(lines.join("\n")).not.toContain(home);
+  });
+});
+
+describe("refreshCookies", () => {
+  it("watches refresh-token cookies, not session cookies a framework re-issues", () => {
+    const state = {
+      cookies: [
+        { name: "rt", path: "/api/v1/auth", value: "a", httpOnly: true },
+        { name: "refresh_token", path: "/", value: "b", httpOnly: true },
+        { name: "_app_session", path: "/", value: "c", httpOnly: true },
+        { name: "connect.sid", path: "/", value: "d", httpOnly: true },
+        { name: "__cf_bm", path: "/", value: "e", httpOnly: true },
+        { name: "theme", path: "/", value: "dark" },
+      ],
+    };
+    expect([...refreshCookies(state).keys()].map((key) => key.split("\u0000")[0])).toEqual([
+      "rt",
+      "refresh_token",
+    ]);
   });
 });

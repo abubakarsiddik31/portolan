@@ -104,10 +104,24 @@ export function sessionTransport(options: SessionTransportOptions): HttpTranspor
         await options.guard?.(response.url, request.method);
       }
 
-      const set = setCookies(response, request.url, now());
+      // Cookies belong to the URL that set them; after a redirect, that is the last one.
+      const set = setCookies(response, response.url !== "" ? response.url : request.url, now());
+      // A deletion (an empty value, or an expiry already past) is dropped,
+      // never saved: a sign-out must not wipe the session a run relies on.
+      const live = set.filter(
+        (cookie) =>
+          cookie.value.length > 0 && (cookie.expires === undefined || cookie.expires > now()),
+      );
+      const gone = set.filter((cookie) => !live.includes(cookie));
       if (set.length > 0) {
-        options.state.cookies = mergeCookies(options.state.cookies ?? [], set);
-        options.onCookies?.(set);
+        const key = (cookie: SavedCookie) =>
+          `${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}`;
+        const removed = new Set(gone.map(key));
+        options.state.cookies = mergeCookies(
+          (options.state.cookies ?? []).filter((cookie) => !removed.has(key(cookie))),
+          live,
+        );
+        if (live.length > 0) options.onCookies?.(live);
       }
 
       const text = await response.text();
@@ -129,7 +143,11 @@ type SavedCookie = NonNullable<StorageState["cookies"]>[number];
 function setCookies(response: Response, url: string, nowSeconds: number): SavedCookie[] {
   const headers = response.headers as Headers & { getSetCookie?: () => string[] };
   const lines = headers.getSetCookie?.() ?? [];
-  const host = new URL(url).hostname;
+  const parsed = new URL(url);
+  const host = parsed.hostname;
+  // RFC 6265 default-path: the request path up to its last slash.
+  const slash = parsed.pathname.lastIndexOf("/");
+  const defaultPath = slash <= 0 ? "/" : parsed.pathname.slice(0, slash);
   const cookies: SavedCookie[] = [];
 
   for (const line of lines) {
@@ -140,7 +158,7 @@ function setCookies(response: Response, url: string, nowSeconds: number): SavedC
       name: pair.slice(0, equals).trim(),
       value: pair.slice(equals + 1).trim(),
       domain: host,
-      path: "/",
+      path: defaultPath,
     };
     for (const attribute of attributes) {
       const [rawKey = "", ...rest] = attribute.split("=");

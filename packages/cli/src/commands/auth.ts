@@ -90,8 +90,8 @@ export async function runAuthLogin(
   try {
     if (input.recipe !== undefined) {
       const substrate = deps.substrateFor?.(engine) ?? new Substrate(engine);
-      await replayRecipe(input.recipe, engine, substrate);
-      const before = httpOnlyCookies(await engine.storageState());
+      const { loginPath } = await replayRecipe(input.recipe, engine, substrate);
+      const before = refreshCookies(await engine.storageState());
       await saveSession(engine, out);
 
       // Load the signed-in page once more: an app that rotates its refresh
@@ -99,10 +99,12 @@ export async function runAuthLogin(
       // browser at a time, and the session saved is the one after the reload.
       const rotating = await rotates(engine, substrate, before);
       if (rotating) await saveSession(engine, out);
-      const { rotating: _was, ...recipe } = input.recipe;
+      const { rotating: _was, login_path: _path, ...recipe } = input.recipe;
+      const landed =
+        loginPath !== new URL(input.recipe.url).pathname ? { login_path: loginPath } : {};
       writeSessionFile(
         recipePath(out),
-        JSON.stringify({ ...recipe, ...(rotating ? { rotating: true } : {}) }, null, 2),
+        JSON.stringify({ ...recipe, ...landed, ...(rotating ? { rotating: true } : {}) }, null, 2),
       );
       log(
         `saved storage state to ${out}${rotating ? " (the app rotates its refresh token; builds verify one browser at a time)" : ""}`,
@@ -186,17 +188,25 @@ export async function runAuthRefresh(
   );
 }
 
-/** HttpOnly cookie values by name and path: where a refresh token lives. */
-function httpOnlyCookies(state: unknown): Map<string, string> {
+/**
+ * HttpOnly cookies that look like a refresh token, by name and path. Session
+ * cookies a framework re-issues on every response (Rails' `_app_session`,
+ * express `connect.sid`, Cloudflare's `__cf_bm`) are left out: they change
+ * without being single-use, and would force builds to run one browser at a time.
+ */
+export function refreshCookies(state: unknown): Map<string, string> {
   const cookies =
     (
       state as {
         cookies?: Array<{ name: string; path?: string; value: string; httpOnly?: boolean }>;
       }
     ).cookies ?? [];
+  const refreshLike = (cookie: { name: string; path?: string }) =>
+    /refresh|^rt$|token|jwt/i.test(cookie.name) ||
+    /(^|\/)(auth|oauth2?|token|refresh)(\/|$)/i.test(cookie.path ?? "/");
   return new Map(
     cookies
-      .filter((cookie) => cookie.httpOnly === true)
+      .filter((cookie) => cookie.httpOnly === true && refreshLike(cookie))
       .map((cookie) => [`${cookie.name}\u0000${cookie.path ?? "/"}`, cookie.value]),
   );
 }
@@ -210,7 +220,7 @@ async function rotates(
   if (before.size === 0) return false;
   try {
     await substrate.goto(engine.url());
-    const after = httpOnlyCookies(await engine.storageState());
+    const after = refreshCookies(await engine.storageState());
     return [...before].some(([key, value]) => after.has(key) && after.get(key) !== value);
   } catch {
     return false;

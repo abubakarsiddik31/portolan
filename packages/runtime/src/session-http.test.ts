@@ -196,4 +196,30 @@ describe("sessionTransport and Set-Cookie", () => {
     expect(saved.map((cookies) => cookies[0]?.value)).toEqual(["r1", "r2"]);
     expect(saved[0]?.[0]).toMatchObject({ name: "rt", domain: "app.test", path: "/" });
   });
+
+  it("does not save a deletion, and files a cookie under the request's default path", async () => {
+    const replies = ["rt=; Path=/; Max-Age=0", "rt=r9"];
+    const fake = (async () =>
+      new Response("{}", {
+        status: 200,
+        headers: [["set-cookie", replies.shift() as string]],
+      })) as unknown as typeof fetch;
+    const state: StorageState = {
+      cookies: [{ name: "rt", value: "r0", domain: "app.test", path: "/" }],
+      origins: [],
+    };
+    const saved: Array<Array<{ name: string; value: string; path: string }>> = [];
+    const transport = sessionTransport({
+      state,
+      pageOrigin: "https://app.test",
+      fetchImpl: fake,
+      onCookies: (cookies) => saved.push(cookies),
+    });
+
+    await transport.fetch({ method: "POST", url: "https://app.test/api/logout" });
+    expect(saved).toEqual([]);
+
+    await transport.fetch({ method: "POST", url: "https://app.test/api/auth/refresh" });
+    expect(saved[0]?.[0]).toMatchObject({ name: "rt", value: "r9", path: "/api/auth" });
+  });
 });

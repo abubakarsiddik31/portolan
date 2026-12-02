@@ -1025,6 +1025,61 @@ describe("relogin", () => {
     expect(replays).toBe(1);
   });
 
+  it("returns the sign-in page, not an error, when signing in again fails", async () => {
+    const app = site();
+    const substrate = new Substrate(app.engine, {
+      settleBudgetMs: 0,
+      relogin: {
+        loginPath: "/sign-in",
+        fields: ["Email"],
+        replay: async () => {
+          throw new Error("set QA_PASSWORD to sign in");
+        },
+      },
+    });
+    const view = await substrate.goto("https://app.test/titles");
+    expect(new URL(view.snapshot.url).pathname).toBe("/sign-in");
+  });
+
+  it("signs in again when a fast capture settles onto the sign-in form", async () => {
+    const app = site();
+    let replays = 0;
+    const substrate = new Substrate(app.engine, {
+      settleBudgetMs: 2_000,
+      relogin: {
+        loginPath: "/sign-in",
+        fields: ["Email"],
+        replay: async () => {
+          replays += 1;
+          app.signIn();
+        },
+      },
+    });
+    // A url op: navigate without settling, then settle on a miss.
+    await substrate.goto("https://app.test/titles", { settle: false });
+    const view = await substrate.settle();
+    expect(replays).toBe(1);
+    expect(new URL(view.snapshot.url).pathname).toBe("/titles");
+  }, 10_000);
+
+  it("needs a password field to sign in again for a scripted sign-in", async () => {
+    const app = site();
+    let replays = 0;
+    const substrate = new Substrate(app.engine, {
+      settleBudgetMs: 0,
+      relogin: {
+        loginPath: "/sign-in",
+        fields: [],
+        replay: async () => {
+          replays += 1;
+        },
+      },
+    });
+    // The fake's form has no password-typed field, so this is not taken for sign-in.
+    await substrate.goto("https://app.test/titles");
+    expect(replays).toBe(0);
+  });
+
   it("does not sign in when asked for the sign-in page itself", async () => {
     const app = site();
     let replays = 0;

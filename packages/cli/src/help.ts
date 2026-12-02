@@ -94,7 +94,8 @@ an op that failed because the session lapsed.`,
 auto      map the app in one go: sign in from the recipe if the session lapsed,
           discover --url (default baseUrl), record a run for each gap in a browser
           that refuses writes, then build from both, verify, and publish. Options:
-          --max-pages, --max-gaps N, --wait-for, --settle-ms, --json
+          --url, --start "<cmd>", --max-pages, --max-gaps N, --wait-for, --settle-ms,
+          --traces-dir, --storage-state, --chrome, --headed, --json
 build     discover --url and/or compile traces into a draft map; --verify and
           --publish turn verified ops into a new map version
 update    same as build, reconciled against the existing map

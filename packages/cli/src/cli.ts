@@ -616,6 +616,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
               ...(numberFlag(args, "max-gaps") !== undefined
                 ? { maxGaps: numberFlag(args, "max-gaps") }
                 : {}),
+              ...(stringFlag(args, "start") !== undefined
+                ? { start: stringFlag(args, "start") }
+                : config.start !== undefined
+                  ? { start: config.start }
+                  : {}),
               ...readiness(args, config),
             },
             { log: err },

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -95,10 +95,26 @@ describe.skipIf(!ENABLED)(
       const text = lines.join("\n");
       expect(text).toMatch(/spa: \d+ mapped, 0 missing, 1 excluded/);
       expect(text).toContain("publish   v1");
-      expect(text).toContain("titles.button.new_title  sends POST /api/v1/titles");
+      expect(text).toContain('titles.button.new_title  "New Title"  sends POST /api/v1/titles');
       expect(existsSync(join(dir, ".portolan", "maps", "spa", "v1.json"))).toBe(true);
       // The write was refused in the browser, not sent: the app received none.
       expect(app?.spa.writes).toEqual([]);
+    }, 600_000);
+
+    it("records an opted-in write on the next map auto", async () => {
+      const sink = { out: () => undefined, err: () => undefined };
+      const configPath = join(dir, ".portolan", "config.json");
+      const allow = ["policy", "allow-write", "--site", "spa", "New Title", "--config", configPath];
+      expect(await main(allow, sink)).toBe(0);
+      expect(await main(["map", "auto", "--config", configPath], sink)).toBe(0);
+
+      // Recorded for real this time: the app received the write.
+      expect(app?.spa.writes).toContain("POST /api/v1/titles");
+      const ledger = JSON.parse(
+        readFileSync(join(dir, ".portolan", "maps", "spa", "capabilities.json"), "utf8"),
+      ) as { capabilities: Array<{ id: string; status: string }> };
+      const newTitle = ledger.capabilities.find((item) => item.id === "titles.button.new_title");
+      expect(newTitle?.status).not.toBe("excluded");
     }, 600_000);
   },
 );

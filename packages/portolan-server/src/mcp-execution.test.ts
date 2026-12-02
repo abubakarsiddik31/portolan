@@ -34,7 +34,10 @@ function mapsDir(): string {
       site: "test",
       origins: ["http://x"],
       version: 1,
-      states: [{ id: "home", marks: [{ role: "heading", name: "Home" }] }],
+      states: [
+        { id: "home", marks: [{ role: "heading", name: "Home" }] },
+        { id: "item", url: "/item/:id", marks: [{ role: "heading", name: "Widget" }] },
+      ],
       ops: [
         {
           name: "read_url",
@@ -53,7 +56,7 @@ function mapsDir(): string {
             additionalProperties: false,
           },
           from: ["home"],
-          to: ["home"],
+          to: ["item"],
           post: [],
           effect: "read",
           impls: [

@@ -112,13 +112,91 @@ describe("runDoctor", () => {
   });
 });
 
+describe("clients check", () => {
+  const server = { command: "npx", args: ["-y", "@abubakarsiddiik/portolan", "mcp"] };
+
+  it("does not pass because another project, or the folder name, mentions portolan", () => {
+    const report = doctor({
+      files: {
+        [CLAUDE]: JSON.stringify({
+          projects: {
+            "/Users/ada/portolan": { mcpServers: {} },
+            "/work/other": { mcpServers: { portolan: server } },
+          },
+        }),
+      },
+    });
+    expect(status(report, "clients")).toBe("warn");
+  });
+
+  it("passes for this project's entry, a user-wide server, or the project's .mcp.json", () => {
+    const local = { projects: { [CWD]: { mcpServers: { portolan: server } } } };
+    expect(status(doctor({ files: { [CLAUDE]: JSON.stringify(local) } }), "clients")).toBe("ok");
+
+    const user = { mcpServers: { portolan: server } };
+    expect(status(doctor({ files: { [CLAUDE]: JSON.stringify(user) } }), "clients")).toBe("ok");
+
+    const project = { mcpServers: { maps: server } };
+    expect(
+      status(doctor({ files: { [join(CWD, ".mcp.json")]: JSON.stringify(project) } }), "clients"),
+    ).toBe("ok");
+  });
+
+  it("does not count another tool's server that has a portolan folder in its args", () => {
+    const fs = {
+      mcpServers: {
+        files: {
+          command: "npx",
+          args: ["@modelcontextprotocol/server-filesystem", "/Users/ada/portolan"],
+        },
+      },
+    };
+    expect(status(doctor({ files: { [CLAUDE]: JSON.stringify(fs) } }), "clients")).toBe("warn");
+  });
+
+  it("reads VS Code's mcp.json with comments and trailing commas", () => {
+    const vscode = join(HOME, "Library/Application Support/Code/User/mcp.json");
+    const jsonc = `{
+      // my servers
+      "servers": {
+        "maps": { "command": "portolan", "args": ["mcp"], },
+      },
+    }`;
+    expect(status(doctor({ files: { [vscode]: jsonc } }), "clients")).toBe("ok");
+  });
+
+  it("finds the project's config from a subfolder", () => {
+    const project = { mcpServers: { maps: { command: "portolan", args: ["mcp"] } } };
+    const report = runDoctor({
+      env: {},
+      platform: "darwin",
+      cwd: join(CWD, "packages/web"),
+      home: HOME,
+      nodeVersion: "v22.12.0",
+      findChrome: () => "/chrome",
+      chromeVersion: () => "Chrome",
+      exists: (path) => path === join(CWD, ".mcp.json"),
+      readFile: () => JSON.stringify(project),
+    });
+    expect(status(report, "clients")).toBe("ok");
+  });
+
+  it("reads a Codex TOML server table", () => {
+    const codex = join(HOME, ".codex/config.toml");
+    const toml = '[mcp_servers.portolan]\ncommand = "portolan"\nargs = ["mcp"]\n';
+    expect(status(doctor({ files: { [codex]: toml } }), "clients")).toBe("ok");
+    const unrelated = '[projects."/work/portolan"]\ntrust_level = "trusted"\n';
+    expect(status(doctor({ files: { [codex]: unrelated } }), "clients")).toBe("warn");
+  });
+});
+
 describe("formatDoctor", () => {
   it("prints one line per check and a summary", () => {
     const text = formatDoctor(
       doctor({
         files: {
           [CONFIG]: "{}",
-          [CURSOR]: JSON.stringify({ portolan: {} }),
+          [CURSOR]: JSON.stringify({ mcpServers: { portolan: { command: "portolan" } } }),
         },
       }),
     );

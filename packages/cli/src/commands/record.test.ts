@@ -156,6 +156,9 @@ describe("map record --gaps", () => {
       "act",
       "read",
     ]);
+    // The compiler takes the op's from and to states from these; without them
+    // every recorded op started on "root".
+    expect(trace.entries[1]).toMatchObject({ before_state: "home", after_state: "home" });
 
     const ledger = JSON.parse(readFileSync(join(mapDir, "capabilities.json"), "utf8"));
     const next = ledger.capabilities.find((item: { id: string }) => item.id === "home.button.next");

@@ -439,3 +439,85 @@ describe("prefixed ids", () => {
     expect(result.states.map((state) => state.id).sort()).toEqual(["home", "p"]);
   });
 });
+
+describe("state marks", () => {
+  const pageWith = (path: string, heading: string, links: string[] = []): Snapshot =>
+    page(`http://app.test${path}`, [
+      node({
+        nodeId: "root",
+        role: "RootWebArea",
+        name: heading,
+        childIds: ["h", ...links.map((href) => `l${href}`)],
+      }),
+      node({ nodeId: "h", role: "heading", name: heading, properties: { level: 1 } }),
+      ...links.map((href) =>
+        node({ nodeId: `l${href}`, role: "link", name: href, attributes: { href } }),
+      ),
+    ]);
+  const crawl = (pages: Record<string, Snapshot>) =>
+    discoverDom({
+      site: "app",
+      url: "http://app.test/titles",
+      substrate: {
+        goto: async (url: string) => {
+          const snapshot = pages[new URL(url).pathname] as Snapshot;
+          return {
+            snapshot,
+            refs: {
+              byNode: new Map(snapshot.nodes.map((n) => [n.nodeId, { ref: `r_${n.nodeId}` }])),
+            },
+          };
+        },
+      } as unknown as Substrate,
+    });
+
+  it("marks a state with its heading, dropping one that names the record", async () => {
+    const result = await crawl({
+      "/titles": pageWith("/titles", "Titles", ["/titles/1", "/titles/2"]),
+      "/titles/1": pageWith("/titles/1", "Title 1"),
+      "/titles/2": pageWith("/titles/2", "Title 2"),
+    });
+
+    expect(result.states.find((state) => state.id === "titles")?.marks).toEqual([
+      { role: "heading", name: "Titles" },
+    ]);
+    // Two records, two headings: neither proves the state, so neither is a mark.
+    expect(result.states.find((state) => state.url === "/titles/:id")?.marks).toEqual([]);
+  });
+
+  it("does not mark a record page from a single visit", async () => {
+    const result = await crawl({
+      "/titles": pageWith("/titles", "Titles", ["/titles/1"]),
+      "/titles/1": pageWith("/titles/1", "Title 1"),
+    });
+    expect(result.states.find((state) => state.url === "/titles/:id")?.marks).toEqual([]);
+  });
+
+  it("drops a link op whose target only rendered as an error page", async () => {
+    const result = await crawl({
+      "/titles": pageWith("/titles", "Titles", ["/old"]),
+      "/old": pageWith("/old", "404 - Page not found"),
+    });
+    expect(result.proposals.map((proposal) => proposal.op.name)).not.toContain("open_old");
+    expect(result.tasks.map((task) => task.message).join("\n")).toContain(
+      "rendered as an error page",
+    );
+  });
+
+  it("does not take a heading that only mentions an error code for an error page", async () => {
+    const result = await crawl({
+      "/titles": pageWith("/titles", "Order #404", ["/titles/9"]),
+      "/titles/9": pageWith("/titles/9", "Order 9"),
+    });
+    expect(result.tasks.some((task) => task.message.includes("error page"))).toBe(false);
+  });
+
+  it("maps nothing from an error page and says why", async () => {
+    const result = await crawl({
+      "/titles": pageWith("/titles", "Page not found", ["/"]),
+    });
+
+    expect(result.proposals).toEqual([]);
+    expect(result.tasks[0]?.message).toContain("looks like an error page");
+  });
+});

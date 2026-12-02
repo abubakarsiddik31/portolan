@@ -93,6 +93,28 @@ export function buildCapabilities(input: BuildCapabilitiesInput): CapabilityLedg
   const superseded = new Set<string>();
   const now = input.now ?? new Date().toISOString();
 
+  // A missing entry becomes mapped once a verified op covers it, whoever
+  // added it. A decision such as excluded is never overridden.
+  const upgraded = (item: Capability): Capability => {
+    if (item.status !== "missing") return item;
+    const proposal = input.proposals.find(
+      (candidate) =>
+        !unverified.has(candidate.op.name) &&
+        covers(
+          {
+            page: item.page,
+            kind: item.trigger.kind,
+            name: item.trigger.name,
+            ...(item.trigger.target !== undefined ? { target: item.trigger.target } : {}),
+          },
+          candidate,
+        ),
+    );
+    if (proposal === undefined) return item;
+    const { reason: _gap, ...rest } = item;
+    return { ...rest, status: "mapped", op: proposal.op.name };
+  };
+
   if (input.discovery !== undefined) {
     const seen = new Set<string>();
 
@@ -107,7 +129,7 @@ export function buildCapabilities(input: BuildCapabilitiesInput): CapabilityLedg
 
       // A human or agent decision recorded as `manual` outlives rediscovery.
       if (previousItem?.source === "manual") {
-        next.set(id, previousItem);
+        next.set(id, upgraded(previousItem));
         continue;
       }
 
@@ -169,7 +191,7 @@ export function buildCapabilities(input: BuildCapabilitiesInput): CapabilityLedg
     if (next.has(id) || superseded.has(id)) continue;
 
     if (item.source !== "live") {
-      next.set(id, item);
+      next.set(id, upgraded(item));
       continue;
     }
 
@@ -178,25 +200,7 @@ export function buildCapabilities(input: BuildCapabilitiesInput): CapabilityLedg
     // so the old entry stands, upgraded when a verified op now covers it.
     const crawled = input.discovery?.pages?.includes(item.page) === true;
     if (!crawled) {
-      const proposal = input.proposals.find(
-        (candidate) =>
-          !unverified.has(candidate.op.name) &&
-          covers(
-            {
-              page: item.page,
-              kind: item.trigger.kind,
-              name: item.trigger.name,
-              ...(item.trigger.target !== undefined ? { target: item.trigger.target } : {}),
-            },
-            candidate,
-          ),
-      );
-      if (item.status === "missing" && proposal !== undefined) {
-        const { reason: _gap, ...rest } = item;
-        next.set(id, { ...rest, status: "mapped", op: proposal.op.name });
-      } else {
-        next.set(id, item);
-      }
+      next.set(id, upgraded(item));
       continue;
     }
 
@@ -260,8 +264,17 @@ export function gapsOf(ledger: CapabilityLedger): Capability[] {
 
 export function formatCoverage(coverage: CapabilityCoverage): string {
   const actionable = coverage.mapped + coverage.missing;
+  const known = actionable + coverage.excluded + coverage.stale + coverage.unavailable;
+  // One mapped control and nothing else reads as "100%", which looks done
+  // when the crawl saw next to nothing. Say so instead of a ratio.
   const percent =
-    actionable === 0 ? "nothing actionable" : `${Math.round(coverage.ratio * 100)}% of actionable`;
+    known === 0
+      ? "nothing discovered; see the crawl warnings"
+      : known === 1 && actionable === 1
+        ? "only 1 control discovered; too few to measure, see the crawl warnings"
+        : actionable === 0
+          ? "nothing actionable"
+          : `${Math.round(coverage.ratio * 100)}% of actionable`;
   const unavailable = coverage.unavailable > 0 ? `, ${coverage.unavailable} unavailable` : "";
   const removed = coverage.removed > 0 ? `, ${coverage.removed} removed` : "";
   return `${coverage.mapped} mapped, ${coverage.missing} missing, ${coverage.excluded} excluded, ${coverage.stale} stale${removed}${unavailable} (${percent})`;

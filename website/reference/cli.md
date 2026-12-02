@@ -8,7 +8,7 @@ portolan <command> [options]
 
 | Command | What it does |
 |---|---|
-| `portolan init [dir]` | Initialize `<dir>/.portolan/` (config, policy, maps, skills, and the `portolan-map` / `portolan` skills). |
+| `portolan init [dir]` | Initialize `<dir>/.portolan/` (config, policy, maps, skills, and the `portolan-map` / `portolan` skills). `--url` sets `baseUrl` and allows its host; `--login <page> --fill Label=ENV_VAR --wait-for <path\|css>` (or `--script`) saves a sign-in recipe without signing in. |
 | `portolan migrate [dir]` | Move a legacy root layout (`portolan.config.json`, `qa/`, `maps/`, …) into `.portolan/`. |
 | `portolan auth login` | Open a visible browser, sign in, and save a Playwright storage state; with `--fill`/`--script`, sign in unattended and save a recipe. |
 | `portolan auth refresh` | Replay a saved recipe and replace the session. |
@@ -25,7 +25,7 @@ portolan <command> [options]
 | `portolan verify` | Verify a map's operations on a fresh session. |
 | `portolan export-skills` | Export a `portolan-<site>` skill from a map. |
 | `portolan qa <command>` | Agent-first QA: generate, run, repair, and verify test cases. |
-| `portolan doctor` | Diagnose the browser, config, and clients. |
+| `portolan doctor` | Diagnose the browser, config, and clients. `--site` also signs in twice from the recipe, loads `baseUrl` in a read-only browser, and reports where it landed, its controls, pending requests, blocked hosts, the session's expiry, and the next command. |
 
 ## Common options
 

@@ -12,8 +12,18 @@ Create .portolan/ with a config, a site policy, a map directory, and skills.
 
 Options:
   --site <name>          site name (default: from config)
-  --url <url>            app URL; its host is written to the policy's allow list
-  --force                overwrite files that already exist`,
+  --url <url>            app URL: the config's baseUrl, and its host goes in the
+                         policy's allow list
+  --login <page>         the sign-in page (a path on --url, or a full URL); saves
+                         a recipe beside .portolan/state/auth.json, without signing in
+  --fill <Label=ENV>     a field to fill from an env var (repeatable), e.g.
+                         --fill Email=APP_USER --fill Password=APP_PASSWORD
+  --submit <name>        the submit button's name (default: one that reads like it)
+  --script <file>        a module whose default export signs in: async (page) => {}
+  --wait-for <path|css>  what signed in looks like
+  --force                overwrite files that already exist
+
+Then check it with: portolan doctor --site`,
 
   migrate: `portolan migrate [dir]
 
@@ -166,6 +176,15 @@ ${CONFIG_FLAG}`,
 
 Diagnose the browser, config, and clients.
 
+With --site, also check the site the way a build sees it: sign in twice from
+the saved recipe, load baseUrl in a read-only browser, and report where it
+landed, its controls, requests still pending, hosts the policy blocks, and the
+session's expiry. Nothing is clicked and no write is sent.
+
 Options:
-  --json                 machine-readable report`,
+  --site [name]          check a site (default: the config's site)
+  --storage-state <file> the session (default: from config)
+  --headed               show the browser
+  --json                 machine-readable report
+${CONFIG_FLAG}`,
 };

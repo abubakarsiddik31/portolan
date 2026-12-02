@@ -1131,7 +1131,9 @@ function loginPathOf(storageState: string | undefined): { loginPath?: string } {
   if (storageState === undefined) return {};
   try {
     const recipe = readRecipe(storageState);
-    return recipe === undefined ? {} : { loginPath: new URL(recipe.url).pathname };
+    return recipe === undefined
+      ? {}
+      : { loginPath: recipe.login_path ?? new URL(recipe.url).pathname };
   } catch {
     return {};
   }

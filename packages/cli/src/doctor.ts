@@ -9,7 +9,17 @@ import { findChrome } from "@abubakarsiddiik/substrate";
 export type CheckStatus = "ok" | "warn" | "fail";
 
 export type DoctorCheck = {
-  name: "node" | "browser" | "config" | "clients";
+  name:
+    | "node"
+    | "browser"
+    | "config"
+    | "clients"
+    // doctor --site
+    | "base-url"
+    | "sign-in"
+    | "session"
+    | "page"
+    | "egress";
   status: CheckStatus;
   detail: string;
   /** What to do when the status is not ok. */
@@ -19,6 +29,8 @@ export type DoctorCheck = {
 export type DoctorReport = {
   ok: boolean;
   checks: DoctorCheck[];
+  /** The command to run next, when `--site` found nothing failing. */
+  next?: string;
 };
 
 export type DoctorDeps = {
@@ -119,6 +131,7 @@ export function formatDoctor(report: DoctorReport): string {
           warnings === 1 ? "" : "s"
         }`,
   );
+  if (report.next !== undefined) lines.push("", `next: ${report.next}`);
 
   return lines.join("\n");
 }

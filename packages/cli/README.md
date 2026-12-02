@@ -13,11 +13,18 @@ node packages/cli/dist/bin.js --help
 
 ### `portolan init [dir]`
 
-Writes a starting `portolan.config.json`, `policies/<site>.json` with an empty
-allowlist, and the `maps/<site>/` and `skills/` directories. Existing files are
-kept unless `--force` is passed.
+Writes `.portolan/config.json`, `.portolan/policies/<site>.json`, the
+`maps/<site>/` and `skills/` directories, and the `portolan-map` and `portolan`
+skills. Existing files are kept unless `--force` is passed.
 
-Options: `--site <name>`, `--force`.
+Options: `--site <name>`, `--url <app url>` (the config's `baseUrl`; its host
+goes in the policy's allow list), `--force`.
+
+To sign in without a person, add `--login <sign-in page>` (a path on `--url`)
+with `--fill Label=ENV_VAR` (repeatable), `--submit <button>` and `--wait-for
+<path|css>`, or `--script <file>`. Init saves the recipe beside
+`.portolan/state/auth.json` and points `storageState` at it; it holds env var
+names, never values, and does not sign in. `doctor --site` does.
 
 ### `portolan serve`
 
@@ -54,7 +61,7 @@ Exports a `portolan-<site>` skill from a map. Recipes are mined from any
 Options: `--map <path>` (required), `--out <dir>` (default `skills`),
 `--trace <path>` (repeatable), `--gotcha <text>` (repeatable).
 
-### `portolan doctor [--json]`
+### `portolan doctor [--site] [--json]`
 
 Diagnoses the local install:
 
@@ -62,8 +69,21 @@ Diagnoses the local install:
 |---|---|---|
 | `node` | Node 22.12 or newer | fail |
 | `browser` | `CHROME_PATH`, then Chrome/Chromium; runs `--version` | fail |
-| `config` | `PORTOLAN_CONFIG`, else `./portolan.config.json`; must parse as a JSON object | fail if invalid, warn if absent |
+| `config` | `PORTOLAN_CONFIG`, else `./.portolan/config.json`; must parse as a JSON object | fail if invalid, warn if absent |
 | `clients` | Claude Desktop, Claude Code, Cursor, VS Code, Gemini CLI, Codex; does any name `portolan`? | warn |
+
+`--site [name]` checks the site the way a build sees it. Nothing is clicked and
+no write is sent.
+
+| Check | What it looks for | Status when wrong |
+|---|---|---|
+| `base-url` | `baseUrl` in the config | fail |
+| `sign-in` | the recipe signs in, twice (a build signs in again mid-run) | fail; warn for a session with no recipe |
+| `session` | the session's expiry; a refresh token that rotates on every use | warn when it rotates: one process per session |
+| `page` | `baseUrl` lands signed in, settles, and has controls in the accessibility tree | fail on the sign-in page; warn when loading, empty, or read from the DOM |
+| `egress` | every host the page calls is in the policy's allow list | warn, with the `policy allow` command |
+
+When nothing fails, it prints the `map build` command to run next.
 
 ## Exit codes
 

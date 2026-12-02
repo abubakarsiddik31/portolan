@@ -675,6 +675,97 @@ describe("main", () => {
     const sink = capture();
     expect(await main(["init", dir, "--url", "https://app.test/"], sink)).toBe(0);
     expect(sink.lines.join("\n")).not.toContain("policy allow");
+    const config = JSON.parse(readFileSync(join(dir, ".portolan", "config.json"), "utf8"));
+    expect(config.baseUrl).toBe("https://app.test/");
+    expect(config.storageState).toBeUndefined();
+  });
+
+  it("saves a sign-in recipe with init --login, without signing in", async () => {
+    const dir = tempDir();
+    const sink = capture();
+    const code = await main(
+      [
+        "init",
+        dir,
+        "--url",
+        "http://localhost:3000",
+        "--login",
+        "/sign-in",
+        "--fill",
+        "Email=APP_USER",
+        "--fill",
+        "textbox:Password=APP_PASSWORD",
+        "--submit",
+        "Sign In",
+        "--wait-for",
+        "/dashboard",
+      ],
+      sink,
+    );
+    expect(code).toBe(0);
+    const config = JSON.parse(readFileSync(join(dir, ".portolan", "config.json"), "utf8"));
+    expect(config.storageState).toBe(".portolan/state/auth.json");
+    const recipe = JSON.parse(
+      readFileSync(join(dir, ".portolan", "state", "auth.json.recipe.json"), "utf8"),
+    );
+    expect(recipe).toEqual({
+      url: "http://localhost:3000/sign-in",
+      fills: [
+        { name: "Email", env: "APP_USER" },
+        { role: "textbox", name: "Password", env: "APP_PASSWORD" },
+      ],
+      submit: "Sign In",
+      wait_for: "/dashboard",
+    });
+    // No session yet: init writes how to sign in, doctor --site signs in.
+    expect(existsSync(join(dir, ".portolan", "state", "auth.json"))).toBe(false);
+    expect(sink.lines.join("\n")).toContain("next: portolan doctor --site");
+  });
+
+  it("refuses an init --login it could not replay", async () => {
+    const dir = tempDir();
+    const sink = capture();
+    expect(await main(["init", dir, "--url", "https://app.test", "--login", "/in"], sink)).toBe(1);
+    expect(sink.lines.join("\n")).toContain("needs --fill");
+    expect(await main(["init", dir, "--login", "/in", "--fill", "Email=U"], sink)).toBe(1);
+    expect(sink.lines.join("\n")).toContain("add --url");
+    expect(await main(["init", dir, "--fill", "Email=U"], sink)).toBe(1);
+    expect(sink.lines.join("\n")).toContain("add --login");
+    expect(existsSync(join(dir, ".portolan"))).toBe(false);
+  });
+
+  it("adds the site checks to doctor with --site", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, ".portolan"), { recursive: true });
+    const configPath = join(dir, ".portolan", "config.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({ site: "app", baseUrl: "http://app.test", storageState: "s.json" }),
+    );
+    const inputs: Array<Record<string, unknown>> = [];
+    const sink = capture();
+    const code = await main(["doctor", "--site", "--config", configPath], {
+      ...sink,
+      doctor: () => ({ ok: true, checks: [{ name: "node", status: "ok", detail: "v22" }] }),
+      siteDoctor: async (input) => {
+        inputs.push(input);
+        return {
+          ok: true,
+          checks: [{ name: "page", status: "ok", detail: "/: 3 controls" }],
+          next: "portolan map build --url http://app.test --verify --publish",
+        };
+      },
+    });
+    expect(code).toBe(0);
+    expect(inputs[0]).toMatchObject({
+      site: "app",
+      baseUrl: "http://app.test",
+      storageState: join(dir, "s.json"),
+      headless: true,
+    });
+    const text = sink.lines.join("\n");
+    expect(text).toContain("page");
+    expect(text).toContain("next: portolan map build --url http://app.test --verify --publish");
   });
 
   it("asks a person at a terminal to confirm an auth login --url", async () => {

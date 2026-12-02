@@ -238,6 +238,36 @@ describe("discoverDom", () => {
     expect(byName.get("Next")?.disabled).toBe(true);
     expect(byName.get("Pay")?.disabled).toBeUndefined();
   });
+
+  it("says when a page with controls never showed the wait-for", async () => {
+    const cart = page("http://app.test/cart", [
+      node({ nodeId: "root", role: "RootWebArea", name: "Cart", childIds: ["pay"] }),
+      node({
+        nodeId: "pay",
+        role: "button",
+        name: "Pay",
+        backendNodeId: 7,
+        bounds: { x: 0, y: 0, width: 60, height: 20 },
+      }),
+    ]);
+    const substrate = {
+      goto: async () => ({
+        snapshot: cart,
+        refs: undefined,
+        unsettled: { pending: [], waitingFor: "main table" },
+      }),
+    } as unknown as Substrate;
+
+    const result = await discoverDom({ site: "app", url: "http://app.test/cart", substrate });
+    expect(result.empty).toEqual([
+      {
+        url: "http://app.test/cart",
+        code: "loading",
+        reason:
+          "page on /cart never showed main table (the wait-for); check the selector, or raise settleMs",
+      },
+    ]);
+  });
 });
 
 describe("discoverDom context", () => {

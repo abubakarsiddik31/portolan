@@ -112,7 +112,7 @@ export type MappingTools = {
 export type FallbackSubstrate = Pick<Substrate, "view" | "act" | "state" | "read"> &
   Partial<Pick<Substrate, "screenshot" | "settle" | "busy">> & {
     /** Navigate to the map's entry state when the page is still blank. */
-    goto?: (url: string) => Promise<unknown>;
+    goto?: (url: string, options?: { waitFor?: string }) => Promise<unknown>;
   };
 
 function isExecutableSubstrate(value: FallbackSubstrate | undefined): value is Substrate {
@@ -143,8 +143,8 @@ export function createMcpServer(deps: McpDeps): McpServer {
   const budget = deps.toolBudget ?? 30;
   let currentSid: string | undefined;
   let nativeTools: RegisteredTool[] = [];
-  /** Raw entry URL for a mapless explore session, keyed by sid. */
-  const exploreUrls = new Map<string, string>();
+  /** Raw entry URL for a mapless explore session, and what it shows once ready, keyed by sid. */
+  const exploreUrls = new Map<string, { url: string; waitFor?: string }>();
   const substrates = new Map<string, Promise<FallbackSubstrate>>();
 
   if (deps.activity !== undefined) observeTools(server, deps.activity, watchedArgs);
@@ -450,7 +450,10 @@ export function createMcpServer(deps: McpDeps): McpServer {
     // An explore session has no map, so the explicit URL is the only entry.
     const explicit = exploreUrls.get(session.sid);
     if (explicit !== undefined) {
-      await substrate.goto(explicit);
+      await substrate.goto(
+        explicit.url,
+        explicit.waitFor !== undefined ? { waitFor: explicit.waitFor } : undefined,
+      );
       return;
     }
 
@@ -580,15 +583,26 @@ export function createMcpServer(deps: McpDeps): McpServer {
         site: z.string().min(1).max(64).optional(),
         effect: z.enum(["read", "write", "irreversible"]).optional(),
         capability: z.string().min(1).max(200).optional(),
+        wait_for: z
+          .string()
+          .min(1)
+          .max(500)
+          .optional()
+          .describe(
+            "What the page shows once it is ready, for a page that goes quiet before its content arrives: a CSS selector, or text=<words>",
+          ),
       },
     },
-    async ({ url, intent, site, effect, capability }) => {
+    async ({ url, intent, site, effect, capability, wait_for }) => {
       if (currentSid !== undefined) await endSession(currentSid);
 
       const name = site ?? siteNameFromUrl(url);
       const session = deps.sessions.create({ site: name });
       currentSid = session.sid;
-      exploreUrls.set(session.sid, url);
+      exploreUrls.set(session.sid, {
+        url,
+        ...(wait_for !== undefined ? { waitFor: wait_for } : {}),
+      });
 
       const existing = deps.maps.get(name);
       if (existing !== undefined) {

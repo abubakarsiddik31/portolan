@@ -174,6 +174,8 @@ Do not trust `networkidle` alone: a real app keeps polls, long polls, event stre
 
 Any change to either restarts the window, so a spinner shown while a token refresh or a list call is out is not captured as the page. When the budget runs out the capture is returned marked `unsettled`, with the requests still pending, and `emptyReason` turns that into "page still loading: waiting on ...".
 
+Some apps go quiet before their content arrives: a timer, a worker, or a request on a host the page's site does not cover. For those, `waitFor` names what a ready page shows, either a CSS selector or `text=<words>`. A settle then also waits for it, up to the budget. A page that never shows it comes back `unsettled` with `waitingFor`, and a selector the page cannot parse throws at once rather than waiting out every budget. The substrate's `waitFor` applies to every page (`--wait-for` and config `waitFor`); a `goto` can pass its own (MCP `open_url`'s `wait_for`). The budget is `settleBudgetMs`, set from config `settleMs` or `--settle-ms`.
+
 The CDP session is per page, so requests made by a service worker or inside an out-of-process iframe are not seen.
 
 Verification and tier executors resolve locators and states only against a settled capture. A `ui` step that misses re-settles and retries before failing, so a client-rendered shell that hydrates after `domcontentloaded` is not mistaken for a broken locator.

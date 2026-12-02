@@ -85,6 +85,10 @@ export type MapBuildInput = {
   policiesDir?: string;
   /** Playwright storage state for pages behind auth. */
   storageState?: string;
+  /** How long a page gets to go quiet, in ms. Default 8000. */
+  settleMs?: number;
+  /** What a ready page shows: a CSS selector, or `text=<words>`. */
+  waitFor?: string;
   /** Extra patterns for capabilities that must never be auto-run. */
   exclude?: string[];
   /** JSON object: op name to the read op that proves a recorded write. */
@@ -1043,7 +1047,15 @@ export function seedPolicy(
 export async function launchSubstrate(
   input: Pick<
     MapBuildInput,
-    "site" | "policiesDir" | "url" | "baseUrl" | "chrome" | "headless" | "storageState"
+    | "site"
+    | "policiesDir"
+    | "url"
+    | "baseUrl"
+    | "chrome"
+    | "headless"
+    | "storageState"
+    | "settleMs"
+    | "waitFor"
   > & {
     /** Refuse the writes an action causes, and remember them (see `blockedWrites`). */
     readOnly?: boolean | "actions";
@@ -1075,6 +1087,8 @@ export async function launchSubstrate(
   substrate = new Substrate(engine, {
     ...(policy !== undefined ? { policy } : {}),
     ...(relogin !== undefined ? { relogin } : {}),
+    ...(input.settleMs !== undefined ? { settleBudgetMs: input.settleMs } : {}),
+    ...(input.waitFor !== undefined ? { waitFor: input.waitFor } : {}),
   });
 
   return { substrate, close: () => engine.close() };

@@ -178,6 +178,14 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
       (why.code !== "sign_in" || redirected || options.loginPath !== undefined)
     ) {
       empty.push({ url: snapshot.url, code: why.code, reason: why.message });
+    } else if (why === undefined && view.unsettled?.waitingFor !== undefined) {
+      // It has controls, but never showed the wait-for: a selector that does
+      // not match costs the whole settle budget on every page.
+      empty.push({
+        url: snapshot.url,
+        code: "loading",
+        reason: `page on ${current.pathname}${current.search} never showed ${view.unsettled.waitingFor} (the wait-for); check the selector, or raise settleMs`,
+      });
     }
     const index = indexNodes(snapshot.nodes);
 

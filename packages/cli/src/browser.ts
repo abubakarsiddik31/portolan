@@ -89,6 +89,8 @@ export function createBrowserFactory(
     substrate = new Substrate(engine, {
       ...(policy !== undefined ? { policy } : {}),
       ...(relogin !== undefined ? { relogin } : {}),
+      ...(config.settleMs !== undefined ? { settleBudgetMs: config.settleMs } : {}),
+      ...(config.waitFor !== undefined ? { waitFor: config.waitFor } : {}),
     });
     return substrate;
   };

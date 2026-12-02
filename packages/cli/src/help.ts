@@ -77,6 +77,10 @@ Options (login):
                          shows; without it a terminal asks you to press Enter, and
                          elsewhere the URL must leave the page the start URL landed on
   --timeout-ms <n>       how long to wait for a person to sign in (default 300000)
+
+Options (refresh):
+  --out <file>           the session to replace (or --env/--profile)
+  --wait-for <path|css>  signed in once this path or element shows; saved in the recipe
   --chrome <path>        Chrome binary
 ${CONFIG_FLAG}
 
@@ -131,6 +135,11 @@ Options (build, update):
   --publish              publish verified ops (needs --verify)
   --require-complete     fail while any capability is missing or stale
   --strict               with --require-complete, also fail on unavailable controls
+  --wait-for <css|text=…>  what every ready page shows, for pages that go quiet
+                         before their content arrives (also map record; config
+                         "waitFor")
+  --settle-ms <n>        how long a page gets to go quiet (default 8000; config
+                         "settleMs")
 ${BROWSER_FLAGS}
 ${CONFIG_FLAG}`,
 
@@ -186,6 +195,7 @@ Options:
   --storage-state <file> the session (default: PORTOLAN_STORAGE_STATE, then config)
   --base-url <url>       the page to load (default: the config's baseUrl)
   --headed               show the browser, sign-in included
+  --wait-for, --settle-ms  as for map build (default: from config)
   --json                 machine-readable report
 ${CONFIG_FLAG}`,
 };

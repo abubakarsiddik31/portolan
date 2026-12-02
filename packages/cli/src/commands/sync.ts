@@ -277,6 +277,8 @@ function pick(input: SyncInput) {
     ...(input.chrome !== undefined ? { chrome: input.chrome } : {}),
     ...(input.headless !== undefined ? { headless: input.headless } : {}),
     ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
+    ...(input.settleMs !== undefined ? { settleMs: input.settleMs } : {}),
+    ...(input.waitFor !== undefined ? { waitFor: input.waitFor } : {}),
   };
 }
 

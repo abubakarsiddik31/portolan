@@ -37,6 +37,16 @@ export type CliConfig = {
   storageState?: string;
   /** Command that boots the app for discovery and verification. */
   start?: string;
+  /**
+   * How long a page gets to go quiet before it is captured, in ms (default
+   * 8000). Raise it for an app whose pages load slowly.
+   */
+  settleMs?: number;
+  /**
+   * What every ready page shows, for an app whose pages go quiet before their
+   * content arrives: a CSS selector, or `text=<words>`. `--wait-for` overrides it.
+   */
+  waitFor?: string;
   /** How `map sync` attributes changed files to the pages they affect. */
   sync?: SyncConfig;
   /** Run the browser headless. */
@@ -194,6 +204,7 @@ export function mergeConfig(
     "chrome",
     "storageState",
     "start",
+    "waitFor",
   ] as const) {
     const value = raw[key];
     if (value === undefined) continue;
@@ -231,10 +242,16 @@ export function mergeConfig(
     result[key] = value;
   }
 
-  for (const key of ["port", "sessionTtlMs", "maxOpenSessions", "cleanupIntervalMs"] as const) {
+  for (const key of [
+    "port",
+    "sessionTtlMs",
+    "maxOpenSessions",
+    "cleanupIntervalMs",
+    "settleMs",
+  ] as const) {
     const value = raw[key];
     if (value === undefined) continue;
-    const minimum = key === "port" ? 0 : 1;
+    const minimum = key === "port" || key === "settleMs" ? 0 : 1;
     if (typeof value !== "number" || !Number.isInteger(value) || value < minimum) {
       throw new Error(`${source}: "${key}" must be an integer >= ${minimum}`);
     }

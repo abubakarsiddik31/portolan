@@ -242,6 +242,10 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             ...(stringFlag(args, "chrome") !== undefined
               ? { chrome: stringFlag(args, "chrome") }
               : {}),
+            // Saved in the recipe, for a recipe that signs in before the app is ready.
+            ...(stringFlag(args, "wait-for") !== undefined
+              ? { waitFor: stringFlag(args, "wait-for") }
+              : {}),
           });
           out(`refreshed ${refreshed.out}`);
           return 0;
@@ -487,6 +491,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             ...(chrome !== undefined ? { chrome } : {}),
             ...(storageState !== undefined ? { storageState } : {}),
             headless: booleanFlag(args, "headed") ? false : config.headless,
+            ...readiness(args, config),
           });
 
           const counts = new Map<string, number>();
@@ -660,6 +665,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
               : config.storageState !== undefined
                 ? { storageState: config.storageState }
                 : {}),
+          ...readiness(args, config),
         };
         if (explicit === "sync") {
           const since = stringFlag(args, "since");
@@ -862,6 +868,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
               ...(baseUrl !== undefined ? { baseUrl } : {}),
               ...(storageState !== undefined ? { storageState } : {}),
               ...(chrome !== undefined ? { chrome } : {}),
+              ...readiness(args, config),
               // So the next command builds what was checked.
               buildFlags: [
                 ...(configPath !== undefined ? ["--config", configPath] : []),
@@ -893,6 +900,26 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     err(`error: ${(error as Error).message}`);
     return 1;
   }
+}
+
+/**
+ * How long a page gets to settle, and what a ready page shows: `--settle-ms`
+ * and `--wait-for`, else the config's `settleMs` and `waitFor`.
+ */
+function readiness(
+  args: ReturnType<typeof parseArgs>,
+  config: ReturnType<typeof loadConfig>,
+): { settleMs?: number; waitFor?: string } {
+  const settleMs = numberFlag(args, "settle-ms") ?? config.settleMs;
+  if (settleMs !== undefined && settleMs < 0) throw new Error("--settle-ms must be 0 or more");
+  const waitFor = stringFlag(args, "wait-for") ?? config.waitFor;
+  if (waitFor !== undefined && waitFor.trim().length === 0) {
+    throw new Error("--wait-for needs a CSS selector, or text=<words>");
+  }
+  return {
+    ...(settleMs !== undefined ? { settleMs } : {}),
+    ...(waitFor !== undefined ? { waitFor } : {}),
+  };
 }
 
 /** An app URL a browser can open: http or https, with a host. */

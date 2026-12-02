@@ -8,7 +8,7 @@ Portolan speaks MCP over stdio or streamable HTTP. The tools are the same.
 |---|---|---|
 | `list_sites` | `{}` | Every site with a map. |
 | `open_site` | `{ site }` | The compact map, a pinned version, and a session id. |
-| `open_url` | `{ url, intent, site?, effect?, capability? }` | An explore session and a fallback scope for a site with no map. |
+| `open_url` | `{ url, intent, site?, effect?, capability?, wait_for? }` | An explore session and a fallback scope for a site with no map. |
 | `call` | `{ op, params, confirm?, idempotency_key? }` | The op's typed result, or a typed error. |
 | `fallback_begin` | `{ intent, effect?, capability? }` | A fallback scope for finishing an intent by hand. |
 | `view` | `{ format?, max_affordances?, max_tokens? }` | URL, state, ranked affordances, and a line about the page's images and canvases. `format` is `text` (default), `json`, or `both`. |
@@ -38,7 +38,9 @@ budget, and clients that do not refresh their tool list can use `call` only.
 
 `open_url` is how a site with no map gets one. It opens the URL in a fallback
 scope; every `view`, `act`, `read`, and `screenshot` is recorded, and `fallback_done` saves the
-trace under `TRACES_DIR`. Compile that trace with `portolan map build`.
+trace under `TRACES_DIR`. Compile that trace with `portolan map build`. For a
+page that goes quiet before its content arrives, `wait_for` names what the ready
+page shows (a CSS selector, or `text=<words>`); the first `view` waits for it.
 
 `call` is the fast path: it runs the op through the cheapest verified tier
 (`url`, in-page `http`, `ui`). `view` / `act` / `read` are the fallback when no

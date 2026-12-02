@@ -12,7 +12,7 @@ export type EmptyReason = {
 export type EmptyReasonInput = {
   snapshot: Pick<Snapshot, "url" | "nodes" | "clickable">;
   /** From a settle that ran out of budget. */
-  unsettled?: { pending: string[] };
+  unsettled?: { pending: string[]; waitingFor?: string };
 };
 
 export type EmptyReasonOptions = {
@@ -51,6 +51,12 @@ export function emptyReason(
   // A signed-in page with controls is handled above; from here on there are none.
   if (view.unsettled !== undefined) {
     const pending = view.unsettled.pending;
+    if (view.unsettled.waitingFor !== undefined) {
+      return {
+        code: "loading",
+        message: `page on ${where} never showed ${view.unsettled.waitingFor} (the wait-for); check the selector, or raise settleMs`,
+      };
+    }
     return {
       code: "loading",
       message:

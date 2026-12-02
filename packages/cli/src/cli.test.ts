@@ -915,3 +915,55 @@ describe("main", () => {
     ).toBe(0);
   });
 });
+
+describe("--wait-for and --settle-ms", () => {
+  /** A project whose config says how its pages get ready. */
+  function project(extra: Record<string, unknown> = {}): string {
+    const dir = tempDir();
+    mkdirSync(join(dir, ".portolan"), { recursive: true });
+    const path = join(dir, ".portolan", "config.json");
+    writeFileSync(
+      path,
+      JSON.stringify({ site: "app", settleMs: 15000, waitFor: "main", ...extra }),
+    );
+    return path;
+  }
+  const stop = (inputs: unknown[]) => async (input: unknown) => {
+    inputs.push(input);
+    throw new Error("captured");
+  };
+
+  it("passes the config's settleMs and waitFor to build and record, and flags beat them", async () => {
+    const config = project();
+    const inputs: Array<Record<string, unknown>> = [];
+    const sink = capture();
+    const deps = { ...sink, map: stop(inputs) as never, record: stop(inputs) as never };
+
+    await main(["map", "build", "--url", "http://app.test/", "--config", config], deps);
+    expect(inputs[0]).toMatchObject({ settleMs: 15000, waitFor: "main" });
+
+    const flags = ["--wait-for", "text=Titles", "--settle-ms", "20000", "--config", config];
+    await main(["map", "build", "--url", "http://app.test/", ...flags], deps);
+    expect(inputs[1]).toMatchObject({ settleMs: 20000, waitFor: "text=Titles" });
+
+    await main(["map", "record", "--gaps", "--base-url", "http://app.test", ...flags], deps);
+    expect(inputs[2]).toMatchObject({ settleMs: 20000, waitFor: "text=Titles" });
+  });
+
+  it("refuses a negative settleMs in the config", async () => {
+    const config = project({ settleMs: -1 });
+    const sink = capture();
+    expect(await main(["map", "status", "--config", config], sink)).toBe(1);
+    expect(sink.lines.join("\n")).toContain('"settleMs" must be an integer >= 0');
+  });
+
+  it("saves auth refresh --wait-for in the recipe it replays", async () => {
+    const inputs: Array<Record<string, unknown>> = [];
+    const sink = capture();
+    await main(["auth", "refresh", "--out", "s.json", "--wait-for", "/titles"], {
+      ...sink,
+      authRefresh: stop(inputs) as never,
+    });
+    expect(inputs[0]).toEqual({ out: "s.json", waitFor: "/titles" });
+  });
+});

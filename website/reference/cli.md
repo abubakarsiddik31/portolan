@@ -11,8 +11,8 @@ portolan <command> [options]
 | `portolan init [dir]` | Initialize `<dir>/.portolan/` (config, policy, maps, skills, and the `portolan-map` / `portolan` skills). `--url` sets `baseUrl` and allows its host; `--login <page> --fill Label=ENV_VAR --wait-for <path\|css>` (or `--script`) saves a sign-in recipe without signing in. |
 | `portolan migrate [dir]` | Move a legacy root layout (`portolan.config.json`, `qa/`, `maps/`, …) into `.portolan/`. |
 | `portolan auth login` | Open a visible browser, sign in, and save a Playwright storage state; with `--fill`/`--script`, sign in unattended and save a recipe. |
-| `portolan auth refresh` | Replay a saved recipe and replace the session. |
-| `portolan map build` | Discover a URL and/or traces into a draft, verify, and publish. |
+| `portolan auth refresh` | Replay a saved recipe and replace the session. `--wait-for <path\|css>` sets what signed in looks like, and is saved in the recipe. |
+| `portolan map build` | Discover a URL and/or traces into a draft, verify, and publish. `--wait-for <css\|text=…>` and `--settle-ms <n>` (also on `map record`) tell it when a slow page is ready. |
 | `portolan map update` | Refresh an existing map and keep capabilities discovery did not see. |
 | `portolan map sync --since <ref>` | Re-check only the pages the changes since a git ref affect: scoped update, re-verify, repair a drifted locator, then diff coverage. `--dry-run`, `--fail-on`, `--markdown`. |
 | `portolan map status` | Where the mapping loop stands: version, coverage, uncompiled traces, last build failures, auth expiry, next command. `--json` for data. |

@@ -169,15 +169,22 @@ export function readRecipe(out: string): AuthRecipe | undefined {
 
 /** Sign in again with the saved recipe and replace the session. */
 export async function runAuthRefresh(
-  input: { out: string; chrome?: string; headless?: boolean },
+  input: {
+    out: string;
+    chrome?: string;
+    headless?: boolean;
+    /** Replaces the recipe's `wait_for`, and is saved with it. */
+    waitFor?: string;
+  },
   deps: AuthLoginDeps = {},
 ): Promise<AuthLoginResult> {
-  const recipe = readRecipe(input.out);
-  if (recipe === undefined) {
+  const saved = readRecipe(input.out);
+  if (saved === undefined) {
     throw new Error(
       `no recipe saved for ${input.out}; sign in once with \`auth login --fill ... --submit ...\` to save one`,
     );
   }
+  const recipe = input.waitFor !== undefined ? { ...saved, wait_for: input.waitFor } : saved;
 
   return runAuthLogin(
     {

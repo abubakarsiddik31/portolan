@@ -38,7 +38,7 @@ import { runServe } from "./commands/serve.js";
 import { formatStatus, mapStatus } from "./commands/status.js";
 import { runSync } from "./commands/sync.js";
 import { runVerify } from "./commands/verify.js";
-import { loadConfig } from "./config.js";
+import { CONFIG_FILE, loadConfig } from "./config.js";
 import { formatDoctor, runDoctor } from "./doctor.js";
 import { runSiteDoctor } from "./doctor-site.js";
 import { COMMAND_HELP } from "./help.js";
@@ -125,7 +125,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     switch (command) {
       case "init": {
         const appUrl = stringFlag(args, "url");
-        const recipe = initRecipe(args, appUrl);
+        if (appUrl !== undefined) checkAppUrl(appUrl);
+        // A --login path resolves against --url, or the baseUrl a first init saved.
+        const recipe = initRecipe(
+          args,
+          appUrl ?? savedBaseUrl(args.positional[0] ?? process.cwd()),
+        );
         const result = (deps.init ?? runInit)({
           ...(args.positional[0] !== undefined ? { dir: args.positional[0] } : {}),
           ...(stringFlag(args, "site") !== undefined ? { site: stringFlag(args, "site") } : {}),
@@ -839,24 +844,40 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       case "doctor": {
         let report = (deps.doctor ?? runDoctor)();
         if (args.flags.site !== undefined) {
-          const config = loadConfig(stringFlag(args, "config"));
-          const storageState = stringFlag(args, "storage-state") ?? config.storageState;
+          const configPath = stringFlag(args, "config");
+          const config = loadConfig(configPath);
+          const siteName = stringFlag(args, "site") ?? config.site;
+          // The session a build would use, in the order map build reads it.
+          const storageState =
+            stringFlag(args, "storage-state") ??
+            process.env.PORTOLAN_STORAGE_STATE ??
+            config.storageState;
+          const baseUrl = stringFlag(args, "base-url") ?? config.baseUrl;
           const chrome = stringFlag(args, "chrome") ?? config.chrome;
           const site = await (deps.siteDoctor ?? runSiteDoctor)(
             {
-              site: stringFlag(args, "site") ?? config.site,
+              site: siteName,
               policiesDir: config.policies,
-              headless: !booleanFlag(args, "headed"),
-              ...(config.baseUrl !== undefined ? { baseUrl: config.baseUrl } : {}),
+              headless: booleanFlag(args, "headed") ? false : config.headless,
+              ...(baseUrl !== undefined ? { baseUrl } : {}),
               ...(storageState !== undefined ? { storageState } : {}),
               ...(chrome !== undefined ? { chrome } : {}),
+              // So the next command builds what was checked.
+              buildFlags: [
+                ...(configPath !== undefined ? ["--config", configPath] : []),
+                ...(stringFlag(args, "site") !== undefined ? ["--site", siteName] : []),
+                ...(stringFlag(args, "storage-state") !== undefined
+                  ? ["--storage-state", stringFlag(args, "storage-state") as string]
+                  : []),
+              ],
             },
             { log: err },
           );
+          const ok = report.ok && site.ok;
           report = {
-            ok: report.ok && site.ok,
+            ok,
             checks: [...report.checks, ...site.checks],
-            ...(site.next !== undefined ? { next: site.next } : {}),
+            ...(ok && site.next !== undefined ? { next: site.next } : {}),
           };
         }
         out(booleanFlag(args, "json") ? JSON.stringify(report, null, 2) : formatDoctor(report));
@@ -872,6 +893,29 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     err(`error: ${(error as Error).message}`);
     return 1;
   }
+}
+
+/** An app URL a browser can open: http or https, with a host. */
+function checkAppUrl(value: string): void {
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(value);
+  } catch {
+    parsed = undefined;
+  }
+  if (
+    parsed === undefined ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.host.length === 0
+  ) {
+    throw new Error(`--url ${value} must be an http(s) URL, like http://localhost:3000`);
+  }
+}
+
+/** The baseUrl in a project's existing config, if it has one. */
+function savedBaseUrl(root: string): string | undefined {
+  const path = join(root, CONFIG_FILE);
+  return existsSync(path) ? loadConfig(path).baseUrl : undefined;
 }
 
 /**
@@ -905,6 +949,9 @@ function initRecipe(
     url = new URL(login, appUrl).href;
   } catch {
     throw new Error(`--login ${login} is a path; add --url <app url>, or give a full URL`);
+  }
+  if (!/^https?:$/.test(new URL(url).protocol)) {
+    throw new Error(`--login ${login} must be a path or an http(s) URL`);
   }
   return {
     url,

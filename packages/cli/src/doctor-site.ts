@@ -21,6 +21,8 @@ export type SiteDoctorInput = {
   policiesDir: string;
   chrome?: string;
   headless?: boolean;
+  /** Flags the next `map build` needs to build what was checked (`--site`, `--config`). */
+  buildFlags?: string[];
 };
 
 /** What loading the app's base URL showed. */
@@ -64,7 +66,14 @@ export async function runSiteDoctor(
       ok,
       checks,
       ...(ok && input.baseUrl !== undefined
-        ? { next: `portolan map build --url ${input.baseUrl} --verify --publish` }
+        ? {
+            next: [
+              "portolan map build",
+              ...(input.buildFlags ?? []),
+              `--url ${input.baseUrl}`,
+              "--verify --publish",
+            ].join(" "),
+          }
         : {}),
     };
   };
@@ -88,7 +97,7 @@ export async function runSiteDoctor(
       name: "sign-in",
       status: "fail",
       detail: `the recipe beside ${input.storageState} is not valid JSON: ${(error as Error).message}`,
-      fix: "fix it, or write it again: portolan init --force --login <sign-in path> --fill ...",
+      fix: "fix it, or write it again: portolan init --login <sign-in path> --fill ...",
     });
     return done();
   }
@@ -151,6 +160,7 @@ async function checkSignIn(
       await refresh({
         out: input.storageState,
         ...(input.chrome !== undefined ? { chrome: input.chrome } : {}),
+        ...(input.headless !== undefined ? { headless: input.headless } : {}),
       });
     } catch (error) {
       return {
@@ -254,7 +264,9 @@ function checkEgress(input: SiteDoctorInput, load: SiteLoad): DoctorCheck {
   for (const url of [load.view.snapshot.url, ...load.apiCalls]) {
     if (guard.allows(url)) continue;
     try {
-      hosts.add(new URL(url).host);
+      const parsed = new URL(url);
+      // about:blank, data: and error pages have no host a policy could allow.
+      if (/^https?:$/.test(parsed.protocol) && parsed.host.length > 0) hosts.add(parsed.host);
     } catch {
       // Not a URL a policy could allow.
     }

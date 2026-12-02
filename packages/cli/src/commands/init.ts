@@ -112,11 +112,13 @@ export function runInit(options: InitOptions = {}): InitResult {
   mkdirSync(join(root, config.skills), { recursive: true });
 
   if (options.recipe !== undefined && config.storageState !== undefined) {
-    // Env var names only: the values are read when the recipe runs.
-    write(
-      `${resolve(root, config.storageState)}.recipe.json`,
-      `${JSON.stringify(options.recipe, null, 2)}\n`,
-    );
+    // Env var names only: the values are read when the recipe runs. Always
+    // written: --login is the request to replace it, and --force would also
+    // reset the policy's allow list.
+    const recipePath = `${resolve(root, config.storageState)}.recipe.json`;
+    mkdirSync(join(recipePath, ".."), { recursive: true });
+    writeFileSync(recipePath, `${JSON.stringify(options.recipe, null, 2)}\n`, "utf8");
+    files.push(recipePath);
   }
 
   write(join(root, config.skills, "portolan-map", "SKILL.md"), MAP_SKILL);

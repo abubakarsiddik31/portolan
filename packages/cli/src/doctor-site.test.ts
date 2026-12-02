@@ -95,6 +95,14 @@ describe("doctor --site", () => {
       "/titles: 2 controls, 4 clickable elements in the DOM",
     );
     expect(report.next).toBe("portolan map build --url http://app.test --verify --publish");
+
+    const flagged = await runSiteDoctor(
+      { ...project(), buildFlags: ["--site", "app"] },
+      { refresh: async (input) => ({ out: input.out }), load: loaded({ view: DASHBOARD }) },
+    );
+    expect(flagged.next).toBe(
+      "portolan map build --site app --url http://app.test --verify --publish",
+    );
   });
 
   it("fails when the recipe signs in once but not twice, before loading the app", async () => {
@@ -146,7 +154,13 @@ describe("doctor --site", () => {
         view: view("http://app.test/", [node("1", "button", "Menu")], {
           unsettled: { pending: ["http://app.test/api/slow"] },
         }),
-        apiCalls: ["https://api.other.test/v1/me", "https://cdn.other.test/x.js"],
+        apiCalls: [
+          "https://api.other.test/v1/me",
+          "https://cdn.other.test/x.js",
+          // No host a policy could allow.
+          "about:blank",
+          "data:text/plain,hi",
+        ],
       }),
     });
     expect(loading.ok).toBe(true);

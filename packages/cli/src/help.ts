@@ -183,8 +183,9 @@ session's expiry. Nothing is clicked and no write is sent.
 
 Options:
   --site [name]          check a site (default: the config's site)
-  --storage-state <file> the session (default: from config)
-  --headed               show the browser
+  --storage-state <file> the session (default: PORTOLAN_STORAGE_STATE, then config)
+  --base-url <url>       the page to load (default: the config's baseUrl)
+  --headed               show the browser, sign-in included
   --json                 machine-readable report
 ${CONFIG_FLAG}`,
 };

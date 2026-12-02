@@ -722,6 +722,34 @@ describe("main", () => {
     expect(sink.lines.join("\n")).toContain("next: portolan doctor --site");
   });
 
+  it("replaces the recipe on a second init --login, resolving the path on the saved baseUrl", async () => {
+    const dir = tempDir();
+    const sink = capture();
+    const login = ["--login", "/sign-in", "--fill"];
+    expect(
+      await main(["init", dir, "--url", "http://localhost:3000", ...login, "Email=U"], sink),
+    ).toBe(0);
+    // No --url: the first init saved it as baseUrl. No --force: the policy is kept.
+    expect(await main(["init", dir, ...login, "textbox:Username=U"], sink)).toBe(0);
+    const recipe = JSON.parse(
+      readFileSync(join(dir, ".portolan", "state", "auth.json.recipe.json"), "utf8"),
+    );
+    expect(recipe).toEqual({
+      url: "http://localhost:3000/sign-in",
+      fills: [{ role: "textbox", name: "Username", env: "U" }],
+    });
+  });
+
+  it("refuses an init --url a browser could not open, before writing anything", async () => {
+    const dir = tempDir();
+    for (const url of ["app.test", "localhost:3000", "ftp://app.test"]) {
+      const sink = capture();
+      expect(await main(["init", dir, "--url", url], sink)).toBe(1);
+      expect(sink.lines.join("\n")).toContain("must be an http(s) URL");
+    }
+    expect(existsSync(join(dir, ".portolan"))).toBe(false);
+  });
+
   it("refuses an init --login it could not replay", async () => {
     const dir = tempDir();
     const sink = capture();
@@ -762,10 +790,31 @@ describe("main", () => {
       baseUrl: "http://app.test",
       storageState: join(dir, "s.json"),
       headless: true,
+      buildFlags: ["--config", configPath],
     });
     const text = sink.lines.join("\n");
     expect(text).toContain("page");
     expect(text).toContain("next: portolan map build --url http://app.test --verify --publish");
+
+    // The session a build would use: PORTOLAN_STORAGE_STATE beats the config.
+    // And no next command beside a failing base check.
+    process.env.PORTOLAN_STORAGE_STATE = "/ci/auth.json";
+    try {
+      const failing = capture();
+      const failed = await main(["doctor", "--site", "--config", configPath], {
+        ...failing,
+        doctor: () => ({ ok: false, checks: [{ name: "node", status: "fail", detail: "v18" }] }),
+        siteDoctor: async (input) => {
+          inputs.push(input);
+          return { ok: true, checks: [], next: "portolan map build --url x --verify --publish" };
+        },
+      });
+      expect(failed).toBe(1);
+      expect(inputs[1]?.storageState).toBe("/ci/auth.json");
+      expect(failing.lines.join("\n")).not.toContain("next:");
+    } finally {
+      delete process.env.PORTOLAN_STORAGE_STATE;
+    }
   });
 
   it("asks a person at a terminal to confirm an auth login --url", async () => {

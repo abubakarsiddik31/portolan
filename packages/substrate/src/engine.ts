@@ -33,6 +33,13 @@ export type SemanticNode = {
   icon?: string;
   /** False when ignored, unstyled, zero-sized, or hidden by CSS. */
   visible: boolean;
+  /**
+   * Read from the DOM, not the accessibility tree: the tree had no controls
+   * on a page whose DOM shows clickable elements (an `aria-hidden` app root
+   * left by a modal, say). Role and name are inferred from the tag, attributes
+   * and text, so treat them as a good guess.
+   */
+  dom?: true;
   bounds?: Bounds;
   properties: Record<string, string | number | boolean>;
   childIds: string[];
@@ -63,6 +70,12 @@ export type Snapshot = {
    * built in a way the tree cannot see.
    */
   clickable?: number;
+  /**
+   * Set when the controls in `nodes` were read from the DOM because the
+   * accessibility tree had none: what hides them from the tree, such as
+   * `aria-hidden on #__next`, or an empty string when nothing obvious does.
+   */
+  domFallback?: string;
 };
 
 /** A request the page is still waiting on. */

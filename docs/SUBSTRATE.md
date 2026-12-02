@@ -184,6 +184,7 @@ Verification and tier executors resolve locators and states only against a settl
 2. `DOMSnapshot.captureSnapshot({ computedStyles: ["display","visibility","opacity","pointer-events","cursor","position","overflow"] })` → DOM + layout + styles.
 3. Merge on `backendNodeId`. Drop AX nodes with no DOM node (unless they are useful text).
 4. Compute per node: `visible` (display/visibility/opacity/size), `inViewport` (intersection of bounds and viewport), `covered` (hit-test at center returns a different node), `interactive` (role or handler or cursor).
+5. When the tree has no visible control but the DOM has visible clickable elements (`isClickable`, not counting `body` and its direct children), add those elements as nodes marked `dom: true`, with a role from `role` or the tag and a name from `aria-label`, `title`, `alt` or their text, and record what hides them (`aria-hidden` or `inert` on an ancestor) as `domFallback`. Names drop zero-width characters.
 
 ### 5.3 Actionable filter
 

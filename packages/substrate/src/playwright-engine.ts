@@ -11,7 +11,7 @@ import {
   type Frame,
   type Page,
 } from "playwright-core";
-
+import { isActionableRole } from "./affordances.js";
 import { findAuthExpression } from "./auth.js";
 import {
   type Action,
@@ -210,6 +210,8 @@ type SnapshotIndex = {
   svg: number;
   /** Visible clickable elements, not counting `body` and its direct children. */
   clickable: number;
+  /** Their backend node ids, in document order. */
+  clickableIds: number[];
 };
 
 type DescribedNode = {
@@ -465,6 +467,12 @@ export class PlaywrightEngine implements Engine {
     const index = indexSnapshot(dom);
     const nodes = ax.nodes.map((node) => toSemanticNode(node, index.layout, index.attributes));
 
+    // Controls the accessibility tree hides behind a stale aria-hidden or inert
+    // (a closed modal's, #190) are read from the DOM rather than lost.
+    const fallback = domFallback(nodes, index);
+    if (fallback !== undefined) nodes.push(...fallback.nodes);
+    const domFallbackReason = fallback?.reason;
+
     for (const node of nodes) {
       if (node.name.length > 0 || !ICON_ROLES.has(node.role) || node.backendNodeId === undefined) {
         continue;
@@ -483,6 +491,7 @@ export class PlaywrightEngine implements Engine {
       ...(index.canvas > 0 ? { canvas: index.canvas } : {}),
       ...(index.svg > 0 ? { svg: index.svg } : {}),
       ...(index.clickable > 0 ? { clickable: index.clickable } : {}),
+      ...(domFallbackReason !== undefined ? { domFallback: domFallbackReason } : {}),
     };
   }
 
@@ -1457,8 +1466,15 @@ function indexSnapshot(snapshot: DomSnapshotResult): SnapshotIndex {
   for (const document of snapshot.documents) {
     const nodes = document.nodes;
     const boxes = document.layout;
-    const tree: DomTree = { nodeName: [], value: [], attributes: [], children: [] };
     const parents = nodes.parentIndex ?? [];
+    const tree: DomTree = {
+      nodeName: [],
+      value: [],
+      attributes: [],
+      children: [],
+      parents,
+      backendIds: nodes.backendNodeId,
+    };
 
     // Attributes exist for hidden nodes too, including closed-select options.
     nodes.backendNodeId.forEach((backendNodeId, index) => {
@@ -1490,12 +1506,19 @@ function indexSnapshot(snapshot: DomSnapshotResult): SnapshotIndex {
       const name = stringAt(snapshot.strings, nameIndex);
       if (name === "BODY" || name === "HTML") shell.add(index);
     });
-    for (const index of nodes.isClickable?.index ?? []) {
+    // isClickable covers listeners and links; a plain button, select or text
+    // field has neither, yet is a control, so native controls count too.
+    const listed = new Set(nodes.isClickable?.index ?? []);
+    tree.nodeName.forEach((name, index) => {
+      const native = NATIVE_CONTROLS.has(name.toUpperCase());
+      if (!native && !listed.has(index)) return;
+      const type = tree.attributes[index]?.type?.toLowerCase();
+      if (native && type === "hidden") return;
       const parent = parents[index];
-      if (shell.has(index) || (parent !== undefined && shell.has(parent))) continue;
+      if (shell.has(index) || (parent !== undefined && shell.has(parent))) return;
       const backendNodeId = nodes.backendNodeId[index];
       if (backendNodeId !== undefined) clickables.push(backendNodeId);
-    }
+    });
 
     boxes.nodeIndex.forEach((nodeIndex, position) => {
       const backendNodeId = nodes.backendNodeId[nodeIndex];
@@ -1544,7 +1567,7 @@ function indexSnapshot(snapshot: DomSnapshotResult): SnapshotIndex {
     );
   }).length;
 
-  const clickable = clickables.filter((id) => {
+  const clickableIds = clickables.filter((id) => {
     const info = layout.get(id);
     return (
       info !== undefined &&
@@ -1554,9 +1577,264 @@ function indexSnapshot(snapshot: DomSnapshotResult): SnapshotIndex {
       info.visibility !== "hidden" &&
       Number(info.opacity) > 0
     );
-  }).length;
+  });
 
-  return { layout, attributes, dom, canvas, svg, clickable };
+  return {
+    layout,
+    attributes,
+    dom,
+    canvas,
+    svg,
+    clickable: clickableIds.length,
+    clickableIds,
+  };
+}
+
+/**
+ * Invisible characters a name carries from the page's text: zero-width space,
+ * word joiner, byte-order mark, and direction marks. Joiners (U+200C, U+200D)
+ * are kept: Persian, Indic scripts and emoji sequences need them.
+ */
+const INVISIBLE = /[\u200B\u200E\u200F\u2060\uFEFF]/g;
+
+/** A name as a person reads it. Locators are compared with the same cleaning. */
+export function cleanName(name: string): string {
+  return name.replace(INVISIBLE, "").replace(/\s+/g, " ").trim();
+}
+
+/** Roles whose presence means the page is busy or shows a real modal on purpose. */
+const BLOCKING_ROLES = new Set(["dialog", "alertdialog", "progressbar"]);
+
+/**
+ * When to read controls from the DOM, and which. Only when hidden controls
+ * are the page, not a sideshow: the tree has no control, or at least three
+ * clickables, and most of them, sit under an `aria-hidden` or `inert`
+ * ancestor. A visible dialog or progress bar in the tree means the app hides
+ * the rest on purpose (a real modal, a saving overlay), so nothing is added.
+ */
+function domFallback(
+  nodes: SemanticNode[],
+  index: SnapshotIndex,
+): { nodes: SemanticNode[]; reason: string } | undefined {
+  if (index.clickableIds.length === 0) return undefined;
+  if (nodes.some((node) => node.visible && BLOCKING_ROLES.has(node.role))) return undefined;
+
+  const treeIds = new Set(
+    nodes
+      .filter((node) => node.visible && isActionableRole(node.role))
+      .map((node) => node.backendNodeId),
+  );
+  const hidden = index.clickableIds.filter((id) => !treeIds.has(id) && hiddenAncestor(index, id));
+  const fallback =
+    treeIds.size === 0 || (hidden.length >= 3 && hidden.length * 2 > index.clickableIds.length);
+  if (!fallback) return undefined;
+
+  // With some controls in the tree, add only the hidden ones; with none, any.
+  const candidates =
+    treeIds.size === 0 ? index.clickableIds.filter((id) => !treeIds.has(id)) : hidden;
+  const fromDom = domNodes(index, candidates).filter((node) => isActionableRole(node.role));
+  if (fromDom.length === 0) return undefined;
+
+  const cause = candidates.map((id) => hiddenAncestor(index, id)).find((by) => by !== undefined);
+  return { nodes: fromDom, reason: cause ?? "" };
+}
+
+/**
+ * Controls read from the DOM. Role comes from an explicit `role`, else the
+ * tag. The name follows the accessible-name order closely enough that a
+ * locator recorded now still matches once the tree can see the control:
+ * `aria-labelledby`, a non-empty `aria-label`, a `<label>`, the element's
+ * visible text, then `title`, `alt` or `placeholder`. A generic element (a
+ * div with a listener) that contains other clickables is a wrapper, not a
+ * control, and is left out.
+ */
+function domNodes(index: SnapshotIndex, ids: number[]): SemanticNode[] {
+  const clickable = new Set(index.clickableIds);
+  const nodes: SemanticNode[] = [];
+
+  for (const backendNodeId of ids) {
+    const place = index.dom.get(backendNodeId);
+    const info = index.layout.get(backendNodeId);
+    if (place === undefined || info === undefined) continue;
+    const { tree } = place;
+
+    const attrs = tree.attributes[place.index] ?? {};
+    const tag = (tree.nodeName[place.index] ?? "").toUpperCase();
+    const native = NATIVE_CONTROLS.has(tag);
+    if (!native && containsClickable(tree, place.index, clickable)) continue;
+    const role = domRole(tag, attrs);
+    if (role === undefined) continue;
+
+    nodes.push({
+      nodeId: `dom:${backendNodeId}`,
+      role,
+      name: domName(index, tree, place.index, tag, attrs).slice(0, 120),
+      backendNodeId,
+      ignored: false,
+      visible: true,
+      bounds: info.bounds,
+      properties: {},
+      childIds: [],
+      attributes: attrs,
+      ...(attrs["data-testid"] !== undefined ? { test_id: attrs["data-testid"] } : {}),
+      dom: true,
+    });
+  }
+
+  return nodes;
+}
+
+const NATIVE_CONTROLS = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "SUMMARY"]);
+
+function domName(
+  index: SnapshotIndex,
+  tree: DomTree,
+  at: number,
+  tag: string,
+  attrs: Record<string, string>,
+): string {
+  const labelledBy = attrs["aria-labelledby"]
+    ?.split(/\s+/)
+    .map((id) => {
+      const target = elementById(tree, id);
+      return target === undefined ? "" : textOf(index, tree, target);
+    })
+    .join(" ");
+  const ariaLabel = attrs["aria-label"]?.trim();
+  const field = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+  const label = field ? labelText(index, tree, at, attrs.id) : undefined;
+  const type = (attrs.type ?? "").toLowerCase();
+  const buttonValue =
+    tag === "INPUT" && ["button", "submit", "reset"].includes(type) ? attrs.value : undefined;
+  // A field's own text is its options or its value, not its name.
+  const contents = field ? undefined : textOf(index, tree, at);
+
+  const name = [
+    labelledBy,
+    ariaLabel,
+    label,
+    buttonValue,
+    contents,
+    attrs.title,
+    attrs.alt,
+    attrs.placeholder,
+  ].find((candidate) => candidate !== undefined && cleanName(candidate).length > 0);
+  return cleanName(name ?? "");
+}
+
+function elementById(tree: DomTree, id: string): number | undefined {
+  const at = tree.attributes.findIndex((attrs) => attrs?.id === id);
+  return at === -1 ? undefined : at;
+}
+
+/** A field's `<label for=id>`, or the `<label>` that wraps it, read as text. */
+function labelText(
+  index: SnapshotIndex,
+  tree: DomTree,
+  at: number,
+  id: string | undefined,
+): string | undefined {
+  if (id !== undefined) {
+    const label = tree.attributes.findIndex(
+      (attrs, position) => attrs?.for === id && tree.nodeName[position]?.toUpperCase() === "LABEL",
+    );
+    if (label !== -1) return textOf(index, tree, label);
+  }
+  let current = tree.parents?.[at];
+  for (let depth = 0; current !== undefined && current >= 0 && depth < 6; depth += 1) {
+    if (tree.nodeName[current]?.toUpperCase() === "LABEL") return textOf(index, tree, current);
+    current = tree.parents?.[current];
+  }
+  return undefined;
+}
+
+function containsClickable(tree: DomTree, root: number, clickable: Set<number>): boolean {
+  const stack = [...(tree.children[root] ?? [])];
+  for (let seen = 0; stack.length > 0 && seen < 2_000; seen += 1) {
+    const at = stack.pop() as number;
+    const id = tree.backendIds?.[at];
+    if (id !== undefined && clickable.has(id)) return true;
+    stack.push(...(tree.children[at] ?? []));
+  }
+  return false;
+}
+
+function domRole(tag: string, attrs: Record<string, string>): string | undefined {
+  const explicit = attrs.role?.split(/\s+/)[0];
+  if (explicit !== undefined && explicit.length > 0) return explicit;
+  switch (tag) {
+    case "A":
+      return attrs.href !== undefined ? "link" : "button";
+    case "BUTTON":
+    case "SUMMARY":
+      return "button";
+    case "SELECT":
+      return "combobox";
+    case "TEXTAREA":
+      return "textbox";
+    case "INPUT": {
+      const type = (attrs.type ?? "text").toLowerCase();
+      if (type === "hidden") return undefined;
+      if (type === "checkbox") return "checkbox";
+      if (type === "radio") return "radio";
+      if (type === "range") return "slider";
+      if (["button", "submit", "reset", "image"].includes(type)) return "button";
+      return type === "search" ? "searchbox" : "textbox";
+    }
+    case "LABEL":
+    case "OPTION":
+      return undefined;
+    default:
+      // A div or span with a click listener and no clickable inside: a control.
+      return "button";
+  }
+}
+
+/** The element's rendered text, whitespace collapsed, capped. Hidden text is left out. */
+function textOf(index: SnapshotIndex, tree: DomTree, root: number): string {
+  let text = "";
+  const walk = (at: number, depth: number): void => {
+    if (text.length > 120 || depth > 8) return;
+    const name = tree.nodeName[at]?.toUpperCase();
+    if (name === "SCRIPT" || name === "STYLE") return;
+    if (name === "#TEXT") {
+      const id = tree.backendIds?.[at];
+      // A text node with no layout box is not rendered (display:none, a closed panel).
+      if (id === undefined || index.layout.has(id)) text += ` ${tree.value[at] ?? ""}`;
+      return;
+    }
+    for (const child of tree.children[at] ?? []) walk(child, depth + 1);
+  };
+  walk(root, 0);
+  return cleanName(text);
+}
+
+/** The aria-hidden or inert ancestor that hides this element from the tree, described. */
+function hiddenAncestor(index: SnapshotIndex, backendNodeId: number): string | undefined {
+  const place = index.dom.get(backendNodeId);
+  if (place === undefined) return undefined;
+  let current: number | undefined = place.index;
+  for (let depth = 0; current !== undefined && current >= 0 && depth < 60; depth += 1) {
+    const attrs = place.tree.attributes[current] ?? {};
+    if (attrs["aria-hidden"] === "true" || attrs.inert !== undefined) {
+      return `${attrs.inert !== undefined ? "inert" : "aria-hidden"} on ${describeElement(
+        place.tree.nodeName[current] ?? "",
+        attrs,
+      )}`;
+    }
+    current = place.tree.parents?.[current];
+  }
+  return undefined;
+}
+
+/** `#id` or `tag.class`, from page attributes made safe to print on one line. */
+function describeElement(tag: string, attrs: Record<string, string>): string {
+  const safe = (value: string) => value.replace(/[^\w.:-]/g, "").slice(0, 40);
+  const id = attrs.id !== undefined ? safe(attrs.id) : "";
+  if (id.length > 0) return `#${id}`;
+  const firstClass = (attrs.class ?? "").split(/\s+/).find((token) => token.length > 0);
+  const cls = firstClass !== undefined ? safe(firstClass) : "";
+  return `${tag.toLowerCase()}${cls.length > 0 ? `.${cls}` : ""}`;
 }
 
 /** An <svg> at least this big is a chart or drawing, not an icon. */
@@ -1627,7 +1905,9 @@ function toSemanticNode(
   const result: SemanticNode = {
     nodeId: node.nodeId,
     role: typeof node.role?.value === "string" ? node.role.value : "none",
-    name: typeof node.name?.value === "string" ? node.name.value : String(node.name?.value ?? ""),
+    name: cleanName(
+      typeof node.name?.value === "string" ? node.name.value : String(node.name?.value ?? ""),
+    ),
     ignored: node.ignored,
     visible: false,
     properties,

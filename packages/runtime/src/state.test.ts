@@ -288,3 +288,20 @@ describe("icon locators", () => {
     ).toEqual(["4"]);
   });
 });
+
+describe("name matching", () => {
+  it("matches a locator recorded with a zero-width space against the cleaned name", () => {
+    const nodes = [
+      {
+        nodeId: "b",
+        role: "button",
+        name: "Add employee",
+        ignored: false,
+        visible: true,
+        properties: {},
+        childIds: [],
+      },
+    ];
+    expect(matchingNodes(nodes, { role: "button", name: "Add\u200b employee " })).toHaveLength(1);
+  });
+});

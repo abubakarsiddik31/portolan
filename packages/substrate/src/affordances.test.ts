@@ -145,6 +145,23 @@ describe("renderAffordances", () => {
     expect(rendered.text).toContain('button "Go" in form');
   });
 
+  it("marks a control read from the DOM", () => {
+    const { affordances: fromDom } = rankAffordances([
+      {
+        ...node({
+          nodeId: "dom:9",
+          role: "button",
+          name: "Add employee",
+          backendNodeId: 9,
+          bounds: rect(),
+        }),
+        dom: true,
+      },
+    ]);
+    expect(fromDom[0]?.dom).toBe(true);
+    expect(renderAffordances(fromDom).text).toBe('button "Add employee" [dom]');
+  });
+
   it("renders every affordance when no budget is given", () => {
     const nodes = Array.from({ length: 80 }, (_, index) =>
       node({

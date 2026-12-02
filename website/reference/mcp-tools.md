@@ -62,6 +62,18 @@ no token cap. Accuracy comes first: a silent cut can drop the one element a
 task needs. Pass `max_affordances` or `max_tokens` to cap it; `omitted` reports
 exactly what was dropped, so a caller can ask again for the rest.
 
+`view` waits for the page to load first: until it stops changing and the
+requests the page renders from (its own API calls and scripts, not polls or
+trackers) have finished, within 8 seconds. When a page has no controls it adds
+a `no affordances:` line saying why: still loading (with the requests it waited
+on), ended on a sign-in page, or the page has none.
+
+When the accessibility tree hides every control (a closed modal that leaves
+`aria-hidden` on the app root, for example), `view` reads them from the DOM.
+Those lines end in `[dom]` (`dom: true` in `json`), and a line names what hides
+them, such as `aria-hidden on #__next`. Their roles and names are inferred, and
+they act like any other ref.
+
 ## Result shape
 
 The default `view` and `read` results are plain text and end with:

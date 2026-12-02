@@ -11,6 +11,10 @@ export type DomTree = {
   value: Array<string | undefined>;
   attributes: Array<Record<string, string> | undefined>;
   children: number[][];
+  /** Each node's parent index, -1 or undefined at the root. */
+  parents?: number[];
+  /** Each node's CDP backend node id. */
+  backendIds?: number[];
 };
 
 /** Roles whose empty name is worth an icon hint: things a person clicks. */

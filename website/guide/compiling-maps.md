@@ -61,7 +61,7 @@ Describe the sign-in once and Portolan replays it headless:
 APP_USER=ada APP_PASSWORD=... portolan auth login \
   --url https://careerkor.com/sign-in --out ./.portolan/state/auth.json \
   --fill "textbox:Username or email=APP_USER" --fill "Password=APP_PASSWORD" \
-  --submit "Sign in"
+  --submit "Sign in" --wait-for /dashboard
 ```
 
 - Values come from the environment variable, or from the file named by `APP_USER_FILE`.
@@ -75,6 +75,18 @@ APP_USER=ada APP_PASSWORD=... portolan auth login \
   expire before it starts, and signs in once more and retries an op that failed because the
   session lapsed.
 - `portolan auth status --storage-state auth.json` shows when the token expires.
+- `--wait-for <path|css>` is kept in the recipe, so every replay waits for the same
+  signed-in page. A sign-in form an app renders late is waited for too.
+- A crawl, `record --gaps`, a verification run, or an MCP session that lands on the
+  sign-in form signs in again from the recipe, once per browser, and goes on. It is the
+  form, not the path, that triggers it, so an app whose sign-in lives at `/` does not loop.
+- Some apps rotate their refresh token on every use (a single-use HttpOnly cookie), so two
+  browsers opened from one saved session spend each other's token. `auth login` reloads
+  the signed-in page once to see whether the cookie changes, and records `rotating: true`
+  in the recipe when it does. Verification then runs one browser at a time.
+- A browser saves the session back when its page goes quiet and when it closes, after any
+  token refresh still in flight has landed, and `http` ops run without a page save a
+  cookie the response rotates. The next run starts signed in.
 
 ## Update the map when the app changes
 

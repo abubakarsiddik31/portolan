@@ -1,7 +1,13 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { BrowserHandle, findChrome, PlaywrightEngine, Substrate } from "@abubakarsiddiik/substrate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildSpaApp, SPA_EMAIL, SPA_PASSWORD } from "../../../../bench/fixtures/spa/v1/app.js";
+
+import { readRecipe, runAuthLogin } from "./auth.js";
 import { replayRecipe } from "./auth-recipe.js";
 
 const CHROME = findChrome();
@@ -72,4 +78,36 @@ describe.skipIf(!ENABLED)("--fill sign-in on a form an SPA renders late (#196)",
       await browser.close();
     }
   }, 120_000);
+
+  it("notices the app rotates its refresh token, and says so in the recipe", async () => {
+    const out = join(mkdtempSync(join(tmpdir(), "portolan-rotate-")), "auth.json");
+    const env = { QA_EMAIL: SPA_EMAIL, QA_PASSWORD: SPA_PASSWORD };
+    const previous = { ...process.env };
+    Object.assign(process.env, env);
+    try {
+      await runAuthLogin(
+        {
+          url: `${base}/sign-in`,
+          out,
+          recipe: {
+            url: `${base}/sign-in`,
+            fills: [
+              { role: "textbox", name: "Email", env: "QA_EMAIL" },
+              { role: "textbox", name: "Password", env: "QA_PASSWORD" },
+            ],
+            submit: "Sign In",
+            wait_for: "/titles",
+          },
+          chrome: CHROME as string,
+        },
+        { log: () => undefined },
+      );
+    } finally {
+      process.env = previous;
+    }
+
+    expect(readRecipe(out)).toMatchObject({ wait_for: "/titles", rotating: true });
+    const saved = JSON.parse(readFileSync(out, "utf8")) as { cookies: Array<{ name: string }> };
+    expect(saved.cookies.some((cookie) => cookie.name === "rt")).toBe(true);
+  }, 60_000);
 });

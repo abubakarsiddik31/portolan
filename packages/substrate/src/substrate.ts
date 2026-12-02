@@ -147,12 +147,33 @@ export type SubstrateOptions = {
    * early once the document is stable, so a quiet page pays little.
    */
   settleBudgetMs?: number;
+  /**
+   * Sign in again when a navigation lands on the sign-in page: the saved
+   * session expired, or a single-use refresh token was spent elsewhere. It is
+   * the sign-in form, not the path alone, that triggers it (an app whose
+   * sign-in lives at "/" would otherwise loop), and it runs once per substrate
+   * so a sign-in that keeps failing (MFA, a captcha) is reported, not retried.
+   */
+  relogin?: {
+    /** The sign-in page's path. */
+    loginPath: string;
+    /** Field labels the sign-in form shows, e.g. ["Email", "Password"]. */
+    fields: string[];
+    /** Sign in on this substrate's page. */
+    replay: () => Promise<void>;
+  };
 };
 
 export class Substrate {
   private readonly registry = new RefRegistry();
   private readonly guard: EgressGuard | undefined;
   private readonly settleBudgetMs: number;
+  private readonly relogin: SubstrateOptions["relogin"];
+  private relogged = false;
+  /** The URL the last `goto` asked for, so a settle can tell it landed on sign-in. */
+  private intended: string | undefined;
+  /** What `allowWrites` last set, restored after a sign-in pauses the guard. */
+  private writesAllowed = false;
   private current: RefMap | undefined;
   private last: Snapshot | undefined;
 
@@ -165,6 +186,7 @@ export class Substrate {
         ? undefined
         : new EgressGuard(options.policy, options.onBlocked, options.resolve);
     this.settleBudgetMs = options.settleBudgetMs ?? 8_000;
+    this.relogin = options.relogin;
   }
 
   /**
@@ -199,7 +221,17 @@ export class Substrate {
 
       if (fingerprint === last && pending.length === 0) {
         quietSince ??= Date.now();
-        if (Date.now() - quietSince >= QUIET_MS) return view;
+        if (Date.now() - quietSince >= QUIET_MS) {
+          // Landed on the sign-in form instead of the page asked for: sign in
+          // again once (a url op that settles only on a miss gets here too).
+          if (this.intended !== undefined && this.signedOut(view, this.intended)) {
+            const again = await this.signInAgain(this.intended, true);
+            if (again !== undefined) return again;
+          }
+          // A quiet page is a good moment to keep a rotated session.
+          await this.engine.persistSession?.();
+          return view;
+        }
       } else {
         quietSince = undefined;
         last = fingerprint;
@@ -224,6 +256,7 @@ export class Substrate {
 
   /** Let the next actions' writes through (an opted-in control), or refuse them again. */
   allowWrites(allowed: boolean): void {
+    this.writesAllowed = allowed;
     this.engine.allowWrites?.(allowed);
   }
 
@@ -319,8 +352,66 @@ export class Substrate {
   /** Navigate, let the page go quiet, then capture. The `goto` verb. */
   async goto(url: string, options: CallOptions = {}): Promise<SubstrateView> {
     await this.guard?.checkResolved(url, "GET");
+    this.intended = url;
     await this.engine.navigate(url);
-    return options.settle === false ? this.view() : this.settle();
+    // settle() may already have signed in again; otherwise check here.
+    const settle = options.settle !== false;
+    const view = settle ? await this.settle() : await this.view();
+    if (!this.signedOut(view, url)) return view;
+    return (await this.signInAgain(url, settle)) ?? view;
+  }
+
+  /**
+   * Sign in again from the recipe and open `url` once more. Undefined when
+   * the sign-in failed (MFA, a captcha, a missing secret): the caller keeps
+   * the sign-in page it has, which reports itself as one.
+   */
+  private async signInAgain(url: string, settle: boolean): Promise<SubstrateView | undefined> {
+    const relogin = this.relogin as NonNullable<SubstrateOptions["relogin"]>;
+    this.relogged = true;
+    // A read-only browser must let the sign-in's own POST through, and what
+    // it refused meanwhile is not the next control's write.
+    this.engine.allowWrites?.(true);
+    try {
+      await relogin.replay();
+    } catch {
+      return undefined;
+    } finally {
+      this.engine.allowWrites?.(this.writesAllowed);
+      this.engine.drainBlocked?.();
+    }
+    await this.engine.persistSession?.();
+    await this.engine.navigate(url);
+    return settle ? this.settle() : this.view();
+  }
+
+  /** The navigation meant for `url` ended on the sign-in form instead. */
+  private signedOut(view: SubstrateView, url: string): boolean {
+    const relogin = this.relogin;
+    if (relogin === undefined || this.relogged) return false;
+    const path = (value: string) => {
+      try {
+        const pathname = new URL(value).pathname;
+        return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+      } catch {
+        return value;
+      }
+    };
+    const loginPath =
+      relogin.loginPath.length > 1 ? relogin.loginPath.replace(/\/+$/, "") : relogin.loginPath;
+    if (path(url) === loginPath || path(view.snapshot.url) !== loginPath) return false;
+    const visible = view.snapshot.nodes.filter(
+      (node) => node.visible && FIELD_ROLES.has(node.role),
+    );
+    // A form, not a path: with no field names to look for (a scripted sign-in),
+    // a password field is what makes this the sign-in page.
+    if (relogin.fields.length === 0) {
+      return visible.some((node) => node.attributes?.type === "password");
+    }
+    const labels = visible.map((node) => node.name.toLowerCase());
+    return relogin.fields.every((field) =>
+      labels.some((label) => label === field.toLowerCase() || label.includes(field.toLowerCase())),
+    );
   }
 
   /** The API calls the page made since the last call, for building an endpoint inventory. */
@@ -370,6 +461,9 @@ export class Substrate {
   }
 
   async act(request: ActRequest, options: CallOptions = {}): Promise<ActResult> {
+    // An action that ends on sign-in (a sign-out button) is what it did, not a
+    // lapsed session to recover from: only a goto signs in again.
+    this.intended = undefined;
     const before = this.last;
     const beforeRefs = this.current;
 
@@ -703,3 +797,6 @@ function siteOf(url: string): string | undefined {
   const labels = hostname.split(".");
   return labels.length <= 2 ? hostname : labels.slice(-2).join(".");
 }
+
+/** Roles a sign-in form's fields have. */
+const FIELD_ROLES = new Set(["textbox", "searchbox", "combobox"]);

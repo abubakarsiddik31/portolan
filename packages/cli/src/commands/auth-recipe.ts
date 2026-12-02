@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-import type { PlaywrightEngine, Substrate, SubstrateView } from "@abubakarsiddiik/substrate";
+import type {
+  PlaywrightEngine,
+  Substrate,
+  SubstrateOptions,
+  SubstrateView,
+} from "@abubakarsiddiik/substrate";
 
 /** How to sign in without a person. Holds env var names, never values. */
 export type AuthRecipe = {
@@ -11,7 +16,50 @@ export type AuthRecipe = {
   submit?: string;
   /** A module whose default export is `async (page) => void` that signs in. */
   script?: string;
+  /** What signed in looks like: a path the URL reaches, or a CSS selector. */
+  wait_for?: string;
+  /**
+   * The path the sign-in form was on when the recipe last ran. It differs from
+   * `url`'s when the app redirects to its sign-in page.
+   */
+  login_path?: string;
+  /**
+   * The app rotates its refresh token on every use (a single-use cookie), seen
+   * when signing in. Verification then runs one browser at a time, since
+   * parallel browsers from one saved session would spend each other's token.
+   */
+  rotating?: boolean;
 };
+
+/**
+ * Sign in again on this substrate when a navigation lands on the sign-in
+ * form. The substrate is passed by a getter, since it is built with this.
+ */
+export function reloginFor(
+  recipe: AuthRecipe,
+  engine: PlaywrightEngine,
+  substrate: () => Substrate,
+  env: NodeJS.ProcessEnv = process.env,
+): NonNullable<SubstrateOptions["relogin"]> | undefined {
+  if (recipe.fills === undefined || recipe.fills.length === 0) {
+    return recipe.script === undefined
+      ? undefined
+      : {
+          loginPath: recipe.login_path ?? new URL(recipe.url).pathname,
+          fields: [],
+          replay: async () => {
+            await replayRecipe(recipe, engine, substrate(), env);
+          },
+        };
+  }
+  return {
+    loginPath: recipe.login_path ?? new URL(recipe.url).pathname,
+    fields: recipe.fills.map((fill) => fill.name),
+    replay: async () => {
+      await replayRecipe(recipe, engine, substrate(), env);
+    },
+  };
+}
 
 const SUBMIT_LIKE = /^(sign ?in|log ?in|submit|continue|next)\b/i;
 const TEXT_ROLES = new Set(["textbox", "searchbox", "combobox"]);
@@ -52,7 +100,7 @@ export async function replayRecipe(
   engine: PlaywrightEngine,
   substrate: Substrate,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<void> {
+): Promise<{ loginPath: string }> {
   if (recipe.script !== undefined) {
     const mod = (await import(pathToFileURL(recipe.script).href)) as {
       default?: (page: unknown) => Promise<void>;
@@ -62,8 +110,10 @@ export async function replayRecipe(
     }
     const run = mod.default;
     await engine.navigate(recipe.url);
+    const scriptLoginPath = new URL(engine.url()).pathname;
     await engine.withPage(async (page) => run(page));
-    return;
+    await waitForSignedIn(recipe, engine);
+    return { loginPath: scriptLoginPath };
   }
 
   const fills = recipe.fills ?? [];
@@ -117,7 +167,11 @@ export async function replayRecipe(
   const submitted = await substrate.act({ ref: buttonRef, do: "click" });
   if (!submitted.ok) throw new Error(`could not submit: ${submitted.code}`);
 
-  const after = await substrate.settle();
+  let after = await substrate.settle();
+  if (recipe.wait_for !== undefined) {
+    await waitForSignedIn(recipe, engine);
+    after = await substrate.settle();
+  }
   // Still on the sign-in page with the fields in front of you means it did not
   // take: a label with no accessible name must not hide that.
   const fieldsLeft = after.snapshot.nodes.filter(
@@ -133,6 +187,31 @@ export async function replayRecipe(
       `sign-in did not complete; the page still shows the form${alert !== undefined ? ` (${alert.name.slice(0, 120)})` : ""}`,
     );
   }
+  return { loginPath };
+}
+
+/**
+ * Wait for the recipe's `wait_for`: a path on the app's own origin (an
+ * identity provider's page with the same path does not count), or a CSS
+ * selector on the page.
+ */
+async function waitForSignedIn(recipe: AuthRecipe, engine: PlaywrightEngine): Promise<void> {
+  const waitFor = recipe.wait_for;
+  if (waitFor === undefined) return;
+  const app = new URL(recipe.url).origin;
+  const trim = (value: string) => (value.length > 1 ? value.replace(/\/+$/, "") : value);
+  const reached = async () => {
+    if (waitFor.startsWith("/")) {
+      const here = new URL(engine.url());
+      return here.origin === app && trim(here.pathname) === trim(waitFor);
+    }
+    return engine.withPage(async (page) => (await page.$(waitFor)) !== null).catch(() => false);
+  };
+  const deadline = Date.now() + 30_000;
+  while (!(await reached()) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  if (!(await reached())) throw new Error(`sign-in did not reach ${waitFor} within 30s`);
 }
 
 function findField(

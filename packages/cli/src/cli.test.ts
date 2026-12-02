@@ -271,10 +271,20 @@ describe("policy allow-write", () => {
       return { code, text: result.lines.join("\n") };
     };
 
-    expect((await run("New Title")).text).toContain('writes allowed for "New Title"');
+    const refused = await run("New Title");
+    expect(refused.code).toBe(1);
+    expect(refused.text).toContain("portolan init --site app --url");
+
+    mkdirSync(join(dir, "policies"), { recursive: true });
+    writeFileSync(
+      join(dir, "policies", "app.json"),
+      JSON.stringify({ site: "app", allow: ["app.test"] }),
+    );
+    expect((await run("New Title", "new title")).text).toContain('writes allowed for "New Title"');
     expect((await run("new title")).text).toContain("already allowed to write");
     const policy = JSON.parse(readFileSync(join(dir, "policies", "app.json"), "utf8"));
     expect(policy.writes).toEqual(["New Title"]);
+    expect(policy.allow).toEqual(["app.test"]);
   });
 });
 

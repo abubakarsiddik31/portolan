@@ -223,5 +223,7 @@ export interface Engine {
    * write is told from a read by what it does, not by its label.
    */
   drainBlocked?(): BlockedWrite[];
+  /** Let actions' writes through, or refuse them again, in an `"actions"` read-only engine. */
+  allowWrites?(allowed: boolean): void;
   close(): Promise<void>;
 }

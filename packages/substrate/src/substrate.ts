@@ -222,6 +222,11 @@ export class Substrate {
     return this.engine.drainBlocked?.() ?? [];
   }
 
+  /** Let the next actions' writes through (an opted-in control), or refuse them again. */
+  allowWrites(allowed: boolean): void {
+    this.engine.allowWrites?.(allowed);
+  }
+
   /** True when the page is still waiting on its own data or code. */
   busy(): boolean {
     return this.last !== undefined && this.pendingFor(this.last.url).length > 0;

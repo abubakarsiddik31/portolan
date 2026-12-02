@@ -142,7 +142,7 @@ works. What a click tries to send decides whether it writes, not its label: "New
 that posts to `/api/titles` is reported as `write  sends POST /api/titles`, nothing
 reaches the server, and the capability is excluded as a write with the command to opt in.
 A button that only opens a dialog or filters a list is recorded. Opt a control in, by
-label or capability id, and record it again; it then runs in a normal browser:
+label or capability id, and record it again; its click then runs with the guard paused:
 
 ```bash
 portolan policy allow-write --site app "New Title"

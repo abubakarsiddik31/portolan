@@ -12,6 +12,7 @@ import {
   writeCapabilities,
 } from "@abubakarsiddiik/sources";
 import {
+  type BlockedWrite,
   controlLabel,
   emptyReason,
   loadPolicy,
@@ -61,11 +62,11 @@ export type RecordOutcome = {
 };
 
 export type RecordDeps = {
-  /** The read-only browser most controls are clicked in. */
+  /** The read-only browser controls are clicked in; opted-in writes pause its guard. */
   substrate?: Substrate;
-  /** The browser opted-in writes are recorded in. Default: launched on first use. */
-  writeSubstrate?: Substrate;
   close?: () => Promise<void>;
+  /** How long after a click a delayed write still counts as the click's. Default 1000 ms. */
+  lateWriteMs?: number;
 };
 
 /**
@@ -120,61 +121,83 @@ export async function runRecordGaps(
   const origin = input.baseUrl ?? states.origin;
   if (origin === undefined) throw new Error("record needs --base-url, or a map with an origin");
 
-  const launch = (readOnly: "actions" | false) =>
-    launchSubstrate({
-      site: input.site,
-      ...(input.policiesDir !== undefined ? { policiesDir: input.policiesDir } : {}),
-      baseUrl: origin,
-      ...(input.chrome !== undefined ? { chrome: input.chrome } : {}),
-      ...(input.headless !== undefined ? { headless: input.headless } : {}),
-      ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
-      readOnly,
-    });
-  // Controls are clicked in a read-only browser: a write the click tries is
-  // refused and seen, so a shared environment is never written to by accident.
-  const launched = deps.substrate === undefined ? await launch("actions") : undefined;
+  // Controls are clicked in a browser that refuses the writes a click causes
+  // and reports them, so a shared environment is never written to by
+  // accident. An opted-in control pauses the guard in the same browser and
+  // session: a second browser would race a rotating refresh token.
+  const launched =
+    deps.substrate === undefined
+      ? await launchSubstrate({
+          site: input.site,
+          ...(input.policiesDir !== undefined ? { policiesDir: input.policiesDir } : {}),
+          baseUrl: origin,
+          ...(input.chrome !== undefined ? { chrome: input.chrome } : {}),
+          ...(input.headless !== undefined ? { headless: input.headless } : {}),
+          ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
+          readOnly: "actions",
+        })
+      : undefined;
   const substrate = deps.substrate ?? launched?.substrate;
   if (substrate === undefined) throw new Error("no browser to record with");
-  let writer: Awaited<ReturnType<typeof launch>> | undefined;
-  const writeSubstrate = async (): Promise<Substrate> => {
-    if (deps.writeSubstrate !== undefined) return deps.writeSubstrate;
-    writer ??= await launch(false);
-    return writer.substrate;
-  };
 
   const store = new TraceStore(input.tracesDir);
   const outcomes: RecordOutcome[] = [];
+  // A recorded trace is kept back until the next page load: a write the
+  // clicked page sends as it unloads (an autosave beacon) makes it a write.
+  let held: { gap: Capability; outcome: RecordOutcome; trace: Trace } | undefined;
+  const settleHeld = async (late: BlockedWrite[]) => {
+    if (held === undefined) return;
+    const { gap, outcome, trace } = held;
+    held = undefined;
+    if (late.length > 0) {
+      outcome.status = "write";
+      outcome.detail = describeWrites(late, "as the page unloaded");
+      delete gap.category;
+      markWrite(gap, outcome, input.site);
+    } else {
+      await store.append(trace);
+    }
+  };
 
   try {
     for (const gap of gaps) {
       const mayWrite = allowed(gap);
-      const outcome = await recordOne(gap, {
-        substrate: mayWrite ? await writeSubstrate() : substrate,
-        store,
+      substrate.allowWrites(mayWrite);
+      const result = await recordOne(gap, {
+        substrate,
         origin,
         states,
         rules,
         writes: mayWrite,
         site: input.site,
+        lateWriteMs: deps.lateWriteMs ?? 1_000,
+        afterLoad: settleHeld,
       });
+      // Nothing that loaded the next page settles the held trace; do it now.
+      if (held !== undefined) await settleHeld([]);
+      const { outcome } = result;
       outcomes.push(outcome);
+      if (result.trace !== undefined) {
+        // An opted-in write is not refused, so there is nothing late to wait for.
+        if (mayWrite) await store.append(result.trace);
+        else held = { gap, outcome, trace: result.trace };
+      }
 
       if (outcome.status === "disabled") {
         gap.status = "unavailable";
         gap.precondition = outcome.detail ?? "disabled when recorded";
       } else if (outcome.status === "write") {
-        gap.status = "excluded";
-        gap.category = "write";
-        gap.reason = `${outcome.detail ?? "sends a write"}; opt in with: portolan policy allow-write --site ${input.site} ${JSON.stringify(gap.trigger.name)}`;
+        markWrite(gap, outcome, input.site);
       } else if (mayWrite && gap.status === "excluded" && gap.category === "write") {
         // Opted in and recorded: the next build maps it.
         gap.status = "missing";
         delete gap.reason;
       }
     }
+    await settleHeld(substrate.blockedWrites());
   } finally {
+    substrate.allowWrites(false);
     await launched?.close();
-    await writer?.close();
     await deps.close?.();
   }
 
@@ -189,6 +212,24 @@ export async function runRecordGaps(
   return { outcomes, tracesPath: join(input.tracesDir, "traces.jsonl") };
 }
 
+function markWrite(gap: Capability, outcome: RecordOutcome, site: string): void {
+  gap.status = "excluded";
+  gap.category = "write";
+  gap.reason = `${outcome.detail ?? "sends a write"}; opt in with: portolan policy allow-write --site ${site} ${JSON.stringify(gap.trigger.name)}`;
+}
+
+function describeWrites(writes: BlockedWrite[], when = ""): string {
+  const first = writes[0] as BlockedWrite;
+  let path = first.url;
+  try {
+    path = new URL(first.url).pathname;
+  } catch {
+    // Keep the raw URL.
+  }
+  const more = writes.length > 1 ? ` and ${writes.length - 1} more` : "";
+  return `sends ${first.method} ${path}${more}${when.length > 0 ? ` ${when}` : ""}`;
+}
+
 type StateKnowledge = {
   origin?: string;
   urls: Map<string, string>;
@@ -200,163 +241,169 @@ async function recordOne(
   gap: Capability,
   context: {
     substrate: Substrate;
-    store: TraceStore;
     origin: string;
     states: StateKnowledge;
     rules: PolicyRule[];
     writes: boolean;
     site: string;
+    lateWriteMs: number;
+    /** Called with what the previous page refused while unloading, once this one loads. */
+    afterLoad: (late: BlockedWrite[]) => Promise<void>;
   },
-): Promise<RecordOutcome> {
-  const { substrate, states } = context;
-  const name = gap.trigger.name;
+): Promise<{ outcome: RecordOutcome; trace?: Trace }> {
+  let trace: Trace | undefined;
+  const outcome = await (async (): Promise<RecordOutcome> => {
+    const { substrate, states } = context;
+    const name = gap.trigger.name;
 
-  if (!context.writes) {
-    const risky = context.rules.find(
-      (rule) => RISKY.has(rule.category) && ruleMatchesLabel(rule, name),
-    );
-    if (risky !== undefined) {
-      return {
-        id: gap.id,
-        status: "skipped",
-        detail: `${risky.category} rule; opt in with: portolan policy allow-write --site ${context.site} ${JSON.stringify(name)}`,
-      };
-    }
-  }
-
-  const page = gap.pages?.[0] ?? gap.page;
-  const url = stateUrl(page, states, context.origin);
-  if (typeof url !== "string") return { id: gap.id, status: "failed", detail: url.error };
-
-  try {
-    const view = await substrate.goto(url);
-    const node = view.snapshot.nodes.find(
-      (candidate) =>
-        candidate.role === gap.trigger.kind &&
-        candidate.visible &&
-        nameFitsTemplate(gap.trigger.name, controlLabel(candidate)),
-    );
-
-    if (node === undefined) {
-      const affordances = view.snapshot.nodes
-        .filter((candidate) => candidate.visible && candidate.name.length > 0)
-        .filter((candidate) => candidate.role === "button" || candidate.role === "link")
-        .slice(0, 15)
-        .map((candidate) => `${candidate.role} "${candidate.name}"`);
-      // Say why when the page itself looks wrong: still loading, on sign-in,
-      // or built so the accessibility tree cannot see it.
-      const why = emptyReason(view);
-      const detail =
-        why?.message ??
-        (view.unsettled !== undefined && view.unsettled.pending.length > 0
-          ? `page still loading: waiting on ${view.unsettled.pending.slice(0, 3).join(", ")}`
-          : undefined);
-      return {
-        id: gap.id,
-        status: "not_found",
-        ...(detail !== undefined ? { detail } : {}),
-        affordances,
-      };
+    if (!context.writes) {
+      const risky = context.rules.find(
+        (rule) => RISKY.has(rule.category) && ruleMatchesLabel(rule, name),
+      );
+      if (risky !== undefined) {
+        return {
+          id: gap.id,
+          status: "skipped",
+          detail: `${risky.category} rule; opt in with: portolan policy allow-write --site ${context.site} ${JSON.stringify(name)}`,
+        };
+      }
     }
 
-    if (node.properties.disabled === true) {
-      return { id: gap.id, status: "disabled", detail: `disabled on ${page} in this data` };
-    }
+    const page = gap.pages?.[0] ?? gap.page;
+    const url = stateUrl(page, states, context.origin);
+    if (typeof url !== "string") return { id: gap.id, status: "failed", detail: url.error };
 
-    const ref = view.refs.byNode.get(node.nodeId)?.ref;
-    const entry = ref === undefined ? undefined : view.refs.byRef.get(ref);
-    if (ref === undefined || entry === undefined) {
-      return { id: gap.id, status: "failed", detail: "the control has no ref" };
-    }
+    try {
+      const view = await substrate.goto(url);
+      // Loading this page unloaded the last one: anything it sent on the way out.
+      await context.afterLoad(substrate.blockedWrites());
+      const node = view.snapshot.nodes.find(
+        (candidate) =>
+          candidate.role === gap.trigger.kind &&
+          candidate.visible &&
+          nameFitsTemplate(gap.trigger.name, controlLabel(candidate)),
+      );
 
-    const startedAt = new Date().toISOString();
-    substrate.blockedWrites(); // forget anything the page load tried
-    const result = await substrate.act({ ref, do: "click" });
-    // What the click tried to send decides whether it writes, not its label.
-    const refused = substrate.blockedWrites();
-    if (refused.length > 0) {
-      const first = refused[0] as { method: string; url: string };
-      return {
-        id: gap.id,
-        status: "write",
-        detail: `sends ${first.method} ${new URL(first.url).pathname}${refused.length > 1 ? ` and ${refused.length - 1} more` : ""}`,
-      };
-    }
-    if (!result.ok) {
-      const message = "message" in result ? result.message : result.code;
-      return {
-        id: gap.id,
-        status: /disabled/.test(message) ? "disabled" : "failed",
-        detail: message,
-      };
-    }
+      if (node === undefined) {
+        const affordances = view.snapshot.nodes
+          .filter((candidate) => candidate.visible && candidate.name.length > 0)
+          .filter((candidate) => candidate.role === "button" || candidate.role === "link")
+          .slice(0, 15)
+          .map((candidate) => `${candidate.role} "${candidate.name}"`);
+        // Say why when the page itself looks wrong: still loading, on sign-in,
+        // or built so the accessibility tree cannot see it.
+        const why = emptyReason(view);
+        const detail =
+          why?.message ??
+          (view.unsettled !== undefined && view.unsettled.pending.length > 0
+            ? `page still loading: waiting on ${view.unsettled.pending.slice(0, 3).join(", ")}`
+            : undefined);
+        return {
+          id: gap.id,
+          status: "not_found",
+          ...(detail !== undefined ? { detail } : {}),
+          affordances,
+        };
+      }
 
-    const text = (await substrate.read()).text.slice(0, 500);
-    const act: TraceAct = {
-      kind: "act",
-      at: new Date().toISOString(),
-      ref,
-      do: "click",
-      locator: {
-        role: entry.role,
-        name: entry.name,
-        ...(entry.icon !== undefined ? { icon: entry.icon } : {}),
-        ordinal: entry.ordinal,
-      },
-      doc: result.doc,
-      v: result.v,
-      url: result.url,
-      effects: result.effects,
-      delta: result.delta,
-      // The compiler takes an op's from and to states from these. Without
-      // them every recorded op started on "root" and failed its precondition.
-      before_state: stateIdOf(page, states),
-      // A click that left for a page no state covers has no known after state;
-      // saying it stayed would compile an op that claims to=from.
-      ...afterState(result.url, view.snapshot.url, page, states),
-    };
-    const trace: Trace = {
-      scope_id: randomUUID(),
-      sid: `record-${Date.now()}`,
-      intent: `Click ${name} on ${page}`,
-      effect:
-        context.writes &&
-        result.ok &&
-        result.effects.some(
-          (effect) =>
-            effect.kind === "network" && !["GET", "HEAD", "OPTIONS"].includes(effect.method),
-        )
-          ? "write"
-          : "read",
-      started_at: startedAt,
-      ended_at: new Date().toISOString(),
-      capability: gap.id,
-      entries: [
-        {
-          kind: "view",
-          at: startedAt,
-          doc: view.snapshot.doc,
-          v: view.snapshot.v,
-          url: view.snapshot.url,
-          affordances: view.snapshot.nodes.length,
+      if (node.properties.disabled === true) {
+        return { id: gap.id, status: "disabled", detail: `disabled on ${page} in this data` };
+      }
+
+      const ref = view.refs.byNode.get(node.nodeId)?.ref;
+      const entry = ref === undefined ? undefined : view.refs.byRef.get(ref);
+      if (ref === undefined || entry === undefined) {
+        return { id: gap.id, status: "failed", detail: "the control has no ref" };
+      }
+
+      const startedAt = new Date().toISOString();
+      const result = await substrate.act({ ref, do: "click" });
+      // A debounced save fires after the click has settled; give it a moment.
+      if (context.lateWriteMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, context.lateWriteMs));
+      }
+      // What the click tried to send decides whether it writes, not its label.
+      const refused = substrate.blockedWrites();
+      if (refused.length > 0) {
+        return { id: gap.id, status: "write", detail: describeWrites(refused) };
+      }
+      if (!result.ok) {
+        const message = "message" in result ? result.message : result.code;
+        return {
+          id: gap.id,
+          status: /disabled/.test(message) ? "disabled" : "failed",
+          detail: message,
+        };
+      }
+
+      const text = (await substrate.read()).text.slice(0, 500);
+      const act: TraceAct = {
+        kind: "act",
+        at: new Date().toISOString(),
+        ref,
+        do: "click",
+        locator: {
+          role: entry.role,
+          name: entry.name,
+          ...(entry.icon !== undefined ? { icon: entry.icon } : {}),
+          ordinal: entry.ordinal,
         },
-        act,
-        { kind: "read", at: new Date().toISOString(), text },
-      ],
-    };
-    await context.store.append(trace);
+        doc: result.doc,
+        v: result.v,
+        url: result.url,
+        effects: result.effects,
+        delta: result.delta,
+        // The compiler takes an op's from and to states from these. Without
+        // them every recorded op started on "root" and failed its precondition.
+        before_state: stateIdOf(page, states),
+        // A click that left for a page no state covers has no known after state;
+        // saying it stayed would compile an op that claims to=from.
+        ...afterState(result.url, view.snapshot.url, page, states),
+      };
+      const recorded: Trace = {
+        scope_id: randomUUID(),
+        sid: `record-${Date.now()}`,
+        intent: `Click ${name} on ${page}`,
+        effect:
+          context.writes &&
+          result.ok &&
+          result.effects.some(
+            (effect) =>
+              effect.kind === "network" && !["GET", "HEAD", "OPTIONS"].includes(effect.method),
+          )
+            ? "write"
+            : "read",
+        started_at: startedAt,
+        ended_at: new Date().toISOString(),
+        capability: gap.id,
+        entries: [
+          {
+            kind: "view",
+            at: startedAt,
+            doc: view.snapshot.doc,
+            v: view.snapshot.v,
+            url: view.snapshot.url,
+            affordances: view.snapshot.nodes.length,
+          },
+          act,
+          { kind: "read", at: new Date().toISOString(), text },
+        ],
+      };
+      trace = recorded;
 
-    const left = new URL(result.url).pathname !== new URL(view.snapshot.url).pathname;
-    return left
-      ? { id: gap.id, status: "navigated_away", detail: new URL(result.url).pathname }
-      : { id: gap.id, status: "recorded" };
-  } catch (error) {
-    return {
-      id: gap.id,
-      status: "failed",
-      detail: error instanceof Error ? error.message : String(error),
-    };
-  }
+      const left = new URL(result.url).pathname !== new URL(view.snapshot.url).pathname;
+      return left
+        ? { id: gap.id, status: "navigated_away", detail: new URL(result.url).pathname }
+        : { id: gap.id, status: "recorded" };
+    } catch (error) {
+      return {
+        id: gap.id,
+        status: "failed",
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    }
+  })();
+  return { outcome, ...(trace !== undefined ? { trace } : {}) };
 }
 
 function knownStates(mapDir: string, input: RecordGapsInput): StateKnowledge {

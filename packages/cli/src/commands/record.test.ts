@@ -43,6 +43,7 @@ function fakeSubstrate(
   writes: Record<string, string> = {},
 ): Substrate {
   let refused: Array<{ method: string; url: string }> = [];
+  let paused = false;
   const nodes = [node("root", "Home", { role: "RootWebArea" }), ...buttons];
   const snapshot = (path: string) => ({
     doc: 1,
@@ -73,10 +74,16 @@ function fakeSubstrate(
       return { snapshot: snapshot(path), refs };
     },
     blockedWrites: () => refused.splice(0),
+    allowWrites: (allowed: boolean) => {
+      paused = allowed;
+    },
     act: async (request: { ref: string }) => {
       clicks.push(request.ref);
       const write = writes[request.ref];
-      if (write !== undefined) refused = [{ method: "POST", url: `http://app.test${write}` }];
+      // A paused guard (an opted-in control) lets the write through.
+      if (write !== undefined && !paused) {
+        refused = [{ method: "POST", url: `http://app.test${write}` }];
+      }
       return {
         ok: true,
         doc: 1,
@@ -147,7 +154,7 @@ describe("map record --gaps", () => {
         mapsDir: join(dir, "maps"),
         tracesDir: join(dir, "traces"),
       },
-      { substrate },
+      { substrate, lateWriteMs: 0 },
     );
 
     const byId = new Map(result.outcomes.map((outcome) => [outcome.id, outcome]));
@@ -201,7 +208,7 @@ describe("map record --gaps", () => {
         only: ["home.button.create_key"],
         writes: true,
       },
-      { substrate, writeSubstrate: substrate },
+      { substrate, lateWriteMs: 0 },
     );
 
     expect(result.outcomes).toEqual([{ id: "home.button.create_key", status: "recorded" }]);
@@ -226,7 +233,7 @@ describe("map record --gaps", () => {
     const substrate = fakeSubstrate([node("s", "", { icon: "settings" })], clicks);
     const input = { site: "app", mapsDir: join(dir, "maps"), tracesDir: join(dir, "traces") };
 
-    const result = await runRecordGaps(input, { substrate });
+    const result = await runRecordGaps(input, { substrate, lateWriteMs: 0 });
     expect(result.outcomes).toEqual([{ id: "home.button.icon_settings", status: "recorded" }]);
     expect(clicks).toEqual(["r_s"]);
     const trace = JSON.parse(readFileSync(result.tracesPath, "utf8").trim().split("\n")[0] ?? "{}");
@@ -251,11 +258,9 @@ describe("map record --gaps", () => {
       only: ["home.button.create_key"],
     };
 
-    // First run: refused and excluded as a write.
-    const readOnly = fakeSubstrate([node("c", "Create key")], [], { r_c: "/api/keys" });
-    const writer = fakeSubstrate([node("c", "Create key")], []);
-    // The policy already allows it, so it goes straight to the writer.
-    const result = await runRecordGaps(input, { substrate: readOnly, writeSubstrate: writer });
+    // The policy allows it, so the guard is paused for its click and the write goes through.
+    const substrate = fakeSubstrate([node("c", "Create key")], [], { r_c: "/api/keys" });
+    const result = await runRecordGaps(input, { substrate, lateWriteMs: 0 });
     expect(result.outcomes).toEqual([{ id: "home.button.create_key", status: "recorded" }]);
 
     // An earlier exclusion as a write comes back once it is opted in.
@@ -266,7 +271,7 @@ describe("map record --gaps", () => {
     key.status = "excluded";
     key.category = "write";
     writeFileSync(join(mapDir, "capabilities.json"), JSON.stringify(ledger));
-    const again = await runRecordGaps(input, { substrate: readOnly, writeSubstrate: writer });
+    const again = await runRecordGaps(input, { substrate, lateWriteMs: 0 });
     expect(again.outcomes).toEqual([{ id: "home.button.create_key", status: "recorded" }]);
     const after = JSON.parse(readFileSync(join(mapDir, "capabilities.json"), "utf8"));
     expect(
@@ -282,7 +287,7 @@ describe("map record --gaps", () => {
 
     await runRecordGaps(
       { site: "app", mapsDir: join(dir, "maps"), tracesDir, only: ["home.button.30_days"] },
-      { substrate },
+      { substrate, lateWriteMs: 0 },
     );
 
     const traceCount = readFileSync(join(tracesDir, "traces.jsonl"), "utf8")

@@ -245,12 +245,15 @@ const LEAN_ARGS = [
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
- * A GraphQL query sent over POST reads, so read-only lets it through; a
- * mutation (or any body that is not a query) is still refused.
+ * A GraphQL read sent over POST, which read-only lets through: the request
+ * goes to a GraphQL endpoint (a path with "graphql") and every operation's
+ * document is a query. Any mention of `mutation` or `subscription` makes it
+ * a write, which errs toward refusing a read rather than sending a write.
  */
-export function isGraphqlQuery(body: string | null | undefined): boolean {
+export function isGraphqlQuery(url: string, body: string | null | undefined): boolean {
   if (body === null || body === undefined) return false;
   try {
+    if (!/graphql/i.test(new URL(url).pathname)) return false;
     const parsed = JSON.parse(body) as unknown;
     const operations = Array.isArray(parsed) ? parsed : [parsed];
     return (
@@ -259,13 +262,28 @@ export function isGraphqlQuery(body: string | null | undefined): boolean {
         const query = (operation as { query?: unknown } | null)?.query;
         return (
           typeof query === "string" &&
-          !/^\s*(#[^\n]*\n\s*)*(mutation|subscription)\b/.test(query) &&
-          !/(^|[}\s])(mutation|subscription)\s+\w*\s*[({]/.test(query)
+          /^\s*(#[^\n]*\n\s*)*(query\b|\{|fragment\b)/.test(query) &&
+          !/\b(mutation|subscription)\b/i.test(query)
         );
       })
     );
   } catch {
     return false;
+  }
+}
+
+/** A token refresh or sign-in call a page makes on its own; never the control's write. */
+const AUTH_PATH = /(^|\/)(auth|oauth2?|token|refresh|session|sessions|login|sign-?in)(\/|$)/i;
+
+/** The last two labels of a host, or the whole host for an IP or localhost. */
+function siteOfHost(url: string): string | undefined {
+  try {
+    const host = new URL(url).hostname;
+    if (/^[\d.]+$/.test(host) || host.includes(":")) return host;
+    const labels = host.split(".");
+    return labels.length <= 2 ? host : labels.slice(-2).join(".");
+  } catch {
+    return undefined;
   }
 }
 
@@ -320,8 +338,10 @@ export class PlaywrightEngine implements Engine {
   private kickAt = 0;
   /** Writes the read-only route refused, until drained. */
   private blocked: BlockedWrite[] = [];
-  /** In `readOnly: "actions"`, raised by a dispatch and lowered by a navigation. */
-  private actionGuard: { on: boolean } | undefined;
+  /** In `readOnly: "actions"`, raised by a dispatch and lowered by a new document. */
+  private actionGuard:
+    | { on: boolean; paused: boolean; actions: boolean; pageSite?: string }
+    | undefined;
   /** When the latest caused request ended. */
   private causedEndAt = 0;
   private apiMark = 0;
@@ -354,26 +374,49 @@ export class PlaywrightEngine implements Engine {
     let context: BrowserContext | undefined;
     let page: Page;
     const blocked: BlockedWrite[] = [];
-    // In "actions" mode the guard is up only between a dispatch and the next navigation.
-    const guard = { on: options.readOnly === true };
+    // In "actions" mode the guard is up only between a dispatch and the next
+    // committed document; `paused` lets an opted-in write through.
+    const guard: { on: boolean; paused: boolean; actions: boolean; pageSite?: string } = {
+      on: options.readOnly === true,
+      paused: false,
+      actions: options.readOnly === "actions",
+    };
     let cdp: CDPSession;
     let downloadDir: string;
     try {
       context = await browser.newContext({
         acceptDownloads: true,
+        // A service worker's own fetches bypass context.route, so a read-only
+        // browser must not run one: a click's write would reach the server.
+        ...(options.readOnly !== undefined && options.readOnly !== false
+          ? { serviceWorkers: "block" as const }
+          : {}),
         ...(options.storageState !== undefined ? { storageState: options.storageState } : {}),
       });
       if (options.readOnly === true || options.readOnly === "actions") {
         await context.route("**/*", (route) => {
           const request = route.request();
+          const method = request.method();
           if (
             !guard.on ||
-            SAFE_METHODS.has(request.method()) ||
-            isGraphqlQuery(request.postData())
+            guard.paused ||
+            SAFE_METHODS.has(method) ||
+            isGraphqlQuery(request.url(), request.postData())
           ) {
             return route.continue();
           }
-          blocked.push({ method: request.method(), url: request.url() });
+          // The page's own token refresh, even one a click's API call set off,
+          // keeps the session; refusing it would sign the browser out.
+          if (guard.actions && AUTH_PATH.test(new URL(request.url()).pathname)) {
+            return route.continue();
+          }
+          // Telemetry beacons and other hosts' requests are refused but are not
+          // the control's write, so they do not make it one.
+          const own =
+            request.resourceType() !== "ping" &&
+            guard.pageSite !== undefined &&
+            siteOfHost(request.url()) === guard.pageSite;
+          if (guard.actions && own) blocked.push({ method, url: request.url() });
           return route.abort("blockedbyclient");
         });
       }
@@ -402,16 +445,16 @@ export class PlaywrightEngine implements Engine {
     engine.blocked = blocked;
     if (options.readOnly === "actions") {
       engine.actionGuard = guard;
-      // A click that loads a new document (a link) ends the action: the new
-      // page loads freely, its own token refresh included. A form's POST
-      // navigation is the write itself and is still refused.
-      page.on("request", (request) => {
-        if (
-          request.isNavigationRequest() &&
-          request.frame() === page.mainFrame() &&
-          SAFE_METHODS.has(request.method())
-        ) {
+      // The action ends when a new document commits (a link, a form's GET):
+      // writes the old page sends while it unloads are still refused, and the
+      // new page loads freely, its token refresh included. A same-document
+      // route change is not a new document and keeps the guard up.
+      void cdp.send("Page.enable").catch(() => {});
+      cdp.on("Page.frameNavigated", (event) => {
+        const frame = (event as unknown as { frame: { parentId?: string; url: string } }).frame;
+        if (frame.parentId === undefined) {
           guard.on = false;
+          guard.pageSite = siteOfHost(frame.url);
         }
       });
     }
@@ -479,7 +522,6 @@ export class PlaywrightEngine implements Engine {
 
   async navigate(url: string): Promise<NavigateResult> {
     this.kickAt = Date.now();
-    if (this.actionGuard !== undefined) this.actionGuard.on = false;
     try {
       const response = await this.page.goto(url, {
         waitUntil: "domcontentloaded",
@@ -559,6 +601,15 @@ export class PlaywrightEngine implements Engine {
     return this.blocked.splice(0);
   }
 
+  /**
+   * In `readOnly: "actions"`, let the next actions' writes through (an
+   * opted-in control) or refuse them again. The same browser and session
+   * either way: a second browser would race a rotating refresh token.
+   */
+  allowWrites(allowed: boolean): void {
+    if (this.actionGuard !== undefined) this.actionGuard.paused = allowed;
+  }
+
   pending(): PendingRequest[] {
     const now = Date.now();
     const pending: PendingRequest[] = [];
@@ -582,7 +633,10 @@ export class PlaywrightEngine implements Engine {
 
   async dispatch(action: Action): Promise<DispatchResult> {
     this.kickAt = Date.now();
-    if (this.actionGuard !== undefined) this.actionGuard.on = true;
+    if (this.actionGuard !== undefined) {
+      this.actionGuard.on = true;
+      this.actionGuard.pageSite ??= siteOfHost(this.page.url());
+    }
     const beforeUrl = this.page.url();
     const beforeDoc = this.doc;
     const networkMark = this.networkSeq;

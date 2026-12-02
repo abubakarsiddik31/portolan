@@ -47,16 +47,33 @@ export function runPolicyAllowWrite(input: PolicyAllowWriteInput): {
   }
 
   const path = join(input.policiesDir, `${input.site}.json`);
-  const policy: { site: string; allow: string[]; writes?: string[]; [key: string]: unknown } =
-    existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { site: input.site, allow: [] };
+  // Creating a policy here would start one with no allowed hosts, which
+  // blocks every request the MCP runtime makes for the site.
+  if (!existsSync(path)) {
+    throw new Error(
+      `no policy for "${input.site}" at ${path}; create it first with portolan init --site ${input.site} --url <app url> (or policy allow <host>)`,
+    );
+  }
+  const policy = JSON.parse(readFileSync(path, "utf8")) as {
+    site: string;
+    allow: string[];
+    writes?: unknown;
+    [key: string]: unknown;
+  };
+  if (policy.writes !== undefined && !Array.isArray(policy.writes)) {
+    throw new Error(`${path}: "writes" must be an array of control labels or capability ids`);
+  }
 
-  const writes = policy.writes ?? [];
-  const added = input.controls.filter(
-    (control) => !writes.some((known) => known.toLowerCase() === control.toLowerCase()),
-  );
+  const writes = (policy.writes ?? []) as string[];
+  const added: string[] = [];
+  for (const control of input.controls) {
+    const known = [...writes, ...added].some(
+      (entry) => entry.toLowerCase() === control.toLowerCase(),
+    );
+    if (!known) added.push(control);
+  }
   policy.writes = [...writes, ...added];
 
-  mkdirSync(input.policiesDir, { recursive: true });
   writeFileSync(path, `${JSON.stringify(policy, null, 2)}\n`, "utf8");
   return { path, added };
 }

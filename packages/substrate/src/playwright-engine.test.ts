@@ -516,16 +516,22 @@ describe.skipIf(!ENABLED)("playwright engine, rotating session", () => {
 });
 
 describe("isGraphqlQuery", () => {
-  it("lets a GraphQL query through read-only and keeps a mutation out", () => {
-    expect(isGraphqlQuery(JSON.stringify({ query: "query Titles { titles { id } }" }))).toBe(true);
-    expect(isGraphqlQuery(JSON.stringify({ query: "{ titles { id } }" }))).toBe(true);
-    expect(isGraphqlQuery(JSON.stringify({ query: "mutation Add { addTitle { id } }" }))).toBe(
-      false,
-    );
-    expect(isGraphqlQuery(JSON.stringify([{ query: "{ a }" }, { query: "mutation { b }" }]))).toBe(
-      false,
-    );
-    expect(isGraphqlQuery(JSON.stringify({ name: "a title" }))).toBe(false);
-    expect(isGraphqlQuery(undefined)).toBe(false);
+  const endpoint = "https://app.test/graphql";
+  const body = (query: string) => JSON.stringify({ query });
+
+  it("lets a GraphQL query to a GraphQL endpoint through, and nothing else", () => {
+    expect(isGraphqlQuery(endpoint, body("query Titles { titles { id } }"))).toBe(true);
+    expect(isGraphqlQuery(endpoint, body("{ titles { id } }"))).toBe(true);
+    expect(isGraphqlQuery(endpoint, body("mutation Add { addTitle { id } }"))).toBe(false);
+    // A mutation after a fragment, minified: still a write.
+    expect(
+      isGraphqlQuery(endpoint, body("fragment F on T{id}\nmutation($n:String!){add(n:$n){...F}}")),
+    ).toBe(false);
+    expect(
+      isGraphqlQuery(endpoint, JSON.stringify([{ query: "{ a }" }, { query: "mutation { b }" }])),
+    ).toBe(false);
+    // A REST body that happens to have a query field is not GraphQL.
+    expect(isGraphqlQuery("https://app.test/api/saved-searches", body("status:open"))).toBe(false);
+    expect(isGraphqlQuery(endpoint, undefined)).toBe(false);
   });
 });

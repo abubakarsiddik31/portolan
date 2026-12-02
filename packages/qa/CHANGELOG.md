@@ -1,5 +1,18 @@
 # @abubakarsiddiik/qa
 
+## 0.3.2
+
+### Patch Changes
+
+- Updated dependencies [e90ebe7]
+- Updated dependencies [1065030]
+- Updated dependencies [9dd21f9]
+- Updated dependencies [a8b64b2]
+- Updated dependencies [19b6b75]
+- Updated dependencies [39b99aa]
+  - @abubakarsiddiik/runtime@0.3.0
+  - @abubakarsiddiik/substrate@0.5.0
+
 ## 0.3.1
 
 ### Patch Changes

@@ -1,5 +1,37 @@
 # @abubakarsiddiik/server
 
+## 0.4.0
+
+### Minor Changes
+
+- 19b6b75: Tell Portolan when a slow page is ready. `--wait-for <css|text=…>` on `map build`, `map update`, `map sync`, `map record` and `doctor --site` (config `waitFor`) names what every ready page shows; a settle waits for it as well as for a quiet page, a page that never shows it is reported, and a selector the page cannot parse fails at once. `--settle-ms` (config `settleMs`) sets the settle budget, 8 s by default. MCP `open_url` takes `wait_for` for its first page, and the MCP runtime uses the config's `settleMs` and `waitFor`. `auth refresh --wait-for <path|css>` sets what signed in looks like and saves it in the recipe. The substrate gains `SubstrateOptions.waitFor`, `CallOptions.waitFor` for `goto`, and `unsettled.waitingFor`.
+
+### Patch Changes
+
+- 1065030: `view` no longer returns an empty page when the accessibility tree hides the app. This is what an app looks like when a closed modal leaves `aria-hidden` on its root (#190). The snapshot reads controls from the DOM when the tree has none, or when most clickable elements sit under an `aria-hidden` or `inert` ancestor (a cookie banner outside the root no longer blocks it). It does not do this while a visible dialog or progress bar shows the app is hiding the rest on purpose. Roles come from `role` or the tag. Names follow the accessible-name order (`aria-labelledby`, `aria-label`, `<label>`, visible text, then `title`), so a locator recorded now still matches once the tree can see the control. A wrapper with a listener around other controls is left out. These controls are marked `dom: true` (`[dom]` in `view`), `domFallback` names what hides them (`aria-hidden on #__next`), and they act like any other ref.
+  
+  Names drop zero-width spaces, word joiners and direction marks, and locators are compared with the same cleaning, so maps recorded with them keep matching. Joiners that Persian, Indic scripts and emoji need are kept.
+- 9dd21f9: Sessions stay signed in through a whole build, against apps whose refresh token is single-use:
+  
+  - A browser closing while a token refresh is in flight waits for it to land before saving the session. Saving earlier kept a token the server had already spent, and the next run, `map record --gaps` after `map build` for one, started signed out.
+  - `auth login` with a recipe reloads the signed-in page once to see whether the app rotates its HttpOnly refresh cookie, and records `rotating: true` in the recipe when it does. `map build` then verifies one browser at a time, since parallel browsers from one saved session spend each other's token.
+  - A crawl, `record --gaps`, a verification run and an MCP session that land on the sign-in form sign in again from the recipe, once per browser. It is the form's fields, not the path, that trigger it. The substrate takes this as a `relogin` option, and `verifyOp` as a `relogin` factory.
+  - `auth login --wait-for` is kept in the recipe, so `auth refresh` and a sign-in mid-run wait for the same signed-in page.
+  - A browser saves the session back whenever its page settles with changed cookies (`Engine.persistSession`), so a long MCP session keeps a rotated token, and `http` ops run without a page save the cookies a response sets (`sessionTransport` `onCookies`).
+- a8b64b2: Pages are captured once they have loaded, not while they show a spinner. Settle now waits until no request the page renders from is in flight, as well as for the page to stop changing: a token refresh or a list call that takes longer than 750ms no longer gets the loading state captured as the page. Only requests the navigation or action caused count, so polls, long polls, event streams and third-party scripts do not hold it. This fixes empty crawls (`marks: []`, no controls), `map record --gaps` reporting `not_found`, MCP `view` returning 0 affordances, and the intermittent `no field "Email"` on `auth login --fill` against single-page apps.
+  
+  When a page still shows no controls, Portolan says why: still loading (with the requests it waited on), ended on a sign-in page, or controls in the DOM that the accessibility tree does not show. `map build` prints it per page, `map record` adds it to `not_found`, and MCP `view` adds a `no affordances:` line. The engine gains an optional `pending()` method and captures report a `clickable` count.
+  
+  A failed verification now says why each implementation failed (for example `ui: step 0: locator did not resolve`) instead of only `every impl failed`.
+- Updated dependencies [e90ebe7]
+- Updated dependencies [1065030]
+- Updated dependencies [9dd21f9]
+- Updated dependencies [a8b64b2]
+- Updated dependencies [19b6b75]
+- Updated dependencies [39b99aa]
+  - @abubakarsiddiik/runtime@0.3.0
+  - @abubakarsiddiik/substrate@0.5.0
+
 ## 0.3.1
 
 ### Patch Changes

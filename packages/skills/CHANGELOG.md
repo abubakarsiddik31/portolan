@@ -1,5 +1,15 @@
 # @abubakarsiddiik/skills
 
+## 0.1.9
+
+### Patch Changes
+
+- Updated dependencies [e90ebe7]
+- Updated dependencies [9dd21f9]
+- Updated dependencies [a8b64b2]
+  - @abubakarsiddiik/runtime@0.3.0
+  - @abubakarsiddiik/compiler@0.4.0
+
 ## 0.1.8
 
 ### Patch Changes

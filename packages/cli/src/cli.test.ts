@@ -780,7 +780,7 @@ describe("main", () => {
         return {
           ok: true,
           checks: [{ name: "page", status: "ok", detail: "/: 3 controls" }],
-          next: "portolan map build --url http://app.test --verify --publish",
+          next: "portolan map auto --url http://app.test",
         };
       },
     });
@@ -794,7 +794,7 @@ describe("main", () => {
     });
     const text = sink.lines.join("\n");
     expect(text).toContain("page");
-    expect(text).toContain("next: portolan map build --url http://app.test --verify --publish");
+    expect(text).toContain("next: portolan map auto --url http://app.test");
 
     // The session a build would use: PORTOLAN_STORAGE_STATE beats the config.
     // And no next command beside a failing base check.
@@ -806,7 +806,7 @@ describe("main", () => {
         doctor: () => ({ ok: false, checks: [{ name: "node", status: "fail", detail: "v18" }] }),
         siteDoctor: async (input) => {
           inputs.push(input);
-          return { ok: true, checks: [], next: "portolan map build --url x --verify --publish" };
+          return { ok: true, checks: [], next: "portolan map auto --url x" };
         },
       });
       expect(failed).toBe(1);

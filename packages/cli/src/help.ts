@@ -89,8 +89,12 @@ A recipe is saved beside the session as <file>.recipe.json (env var names only).
 map build and verify with that --storage-state refresh the session once and retry
 an op that failed because the session lapsed.`,
 
-  map: `portolan map <build|update|status|coverage|record|capability> [traces...] [options]
+  map: `portolan map <auto|build|update|status|coverage|record|capability> [traces...] [options]
 
+auto      map the app in one go: sign in from the recipe if the session lapsed,
+          discover --url (default baseUrl), record a run for each gap in a browser
+          that refuses writes, then build from both, verify, and publish. Options:
+          --max-pages, --max-gaps N, --wait-for, --settle-ms, --json
 build     discover --url and/or compile traces into a draft map; --verify and
           --publish turn verified ops into a new map version
 update    same as build, reconciled against the existing map

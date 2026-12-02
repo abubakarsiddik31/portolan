@@ -25,6 +25,7 @@ import {
   runAuthRefresh,
 } from "./commands/auth.js";
 import { type AuthRecipe, parseFill } from "./commands/auth-recipe.js";
+import { formatMapAuto, runMapAuto } from "./commands/auto.js";
 import { runCoverageDiff } from "./commands/diff.js";
 import { runExportSkills } from "./commands/export-skills.js";
 import { runInit } from "./commands/init.js";
@@ -59,6 +60,8 @@ Commands:
   auth status            list environment profiles and whether a session is saved
   serve                  start the HTTP and MCP server
   mcp                    serve MCP over stdio (for a client to spawn)
+  map auto               map the app in one go: sign in, discover, record the gaps,
+                         verify, publish
   map <build|update>     discover a URL and/or traces into a map draft, verify, publish
   map status             where the mapping loop stands, and the next command
   map record --gaps      record a one-click run for each missing capability
@@ -84,6 +87,7 @@ export type CliDeps = {
   serve?: typeof runServe;
   mcp?: typeof runMcp;
   map?: typeof runMapBuild;
+  auto?: typeof runMapAuto;
   record?: typeof runRecordGaps;
   sync?: typeof runSync;
   auth?: typeof runAuthLogin;
@@ -333,7 +337,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         out(
           envName !== undefined
             ? `next: portolan qa run --env ${envName} --all`
-            : `next: portolan map build --storage-state ${result.out} --url <app url> --verify --publish`,
+            : `next: portolan map auto --storage-state ${result.out} --url <app url>`,
         );
         return 0;
       }
@@ -581,6 +585,44 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             }
           }
           return 0;
+        }
+
+        if (explicit === "auto") {
+          const url = stringFlag(args, "url") ?? config.baseUrl;
+          if (url === undefined) {
+            throw new Error(
+              "map auto needs --url <app url>, or baseUrl in the config (portolan init --url)",
+            );
+          }
+          const storageState =
+            stringFlag(args, "storage-state") ??
+            process.env.PORTOLAN_STORAGE_STATE ??
+            config.storageState;
+          const chrome = stringFlag(args, "chrome") ?? config.chrome;
+          const result = await (deps.auto ?? runMapAuto)(
+            {
+              site,
+              mapsDir,
+              tracesDir: stringFlag(args, "traces-dir") ?? process.env.TRACES_DIR ?? config.traces,
+              policiesDir: config.policies,
+              journalDir: dirname(config.traces),
+              url,
+              headless: booleanFlag(args, "headed") ? false : config.headless,
+              ...(storageState !== undefined ? { storageState } : {}),
+              ...(chrome !== undefined ? { chrome } : {}),
+              ...(numberFlag(args, "max-pages") !== undefined
+                ? { maxPages: numberFlag(args, "max-pages") }
+                : {}),
+              ...(numberFlag(args, "max-gaps") !== undefined
+                ? { maxGaps: numberFlag(args, "max-gaps") }
+                : {}),
+              ...readiness(args, config),
+            },
+            { log: err },
+          );
+          if (booleanFlag(args, "json")) out(JSON.stringify(result, null, 2));
+          else for (const line of formatMapAuto(site, result)) out(line);
+          return result.error === undefined ? 0 : 1;
         }
 
         const positional =

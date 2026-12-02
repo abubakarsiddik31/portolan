@@ -62,7 +62,8 @@ Setup
 4. Ask me for the site name and the app URL. Then run: portolan init --site <site> --url <app url>. If the app needs a sign-in, ask me for the sign-in page and the names of the env vars that hold the username and password (never the values), and add: --login <sign-in path> --fill "Email=<USER_VAR>" --fill "Password=<PASSWORD_VAR>" --wait-for <signed-in path, e.g. /dashboard>. This installs ./.portolan/skills/portolan-map/SKILL.md (how to build and keep the map complete) and ./.portolan/skills/portolan/SKILL.md (how to use it). Then run portolan doctor --site and fix what it reports before building.
 5. Read ./.portolan/skills/portolan-map/SKILL.md and follow it until the map is complete and in sync. Do not ask me to write JSON.
    - Ask me only for the app URL (or read baseUrl from .portolan/config.json) and the dev-server command, if they are not obvious.
-   - Build from the live app: portolan map build --maps ./.portolan/maps --site <site> --url <url> --verify --publish [--start "<dev command>"]
+   - Map the app in one go, with the dev server running: portolan map auto --site <site> [--url <url>]. It signs in, discovers, records a run for each control the crawl could not map in a browser that refuses writes, verifies, and publishes. A control that sends a write is excluded; record it only if I agree: portolan policy allow-write --site <site> "<label>", then map auto again. For pages that go quiet before their content arrives, add --wait-for "<css>".
+   - After that, close what is left with the loop below. To rebuild by hand: portolan map build --maps ./.portolan/maps --site <site> --url <url> --verify --publish [--start "<dev command>"]
    - For pages behind auth, the sign-in from step 4 is enough: map commands read the session from .portolan/config.json and sign in again when it expires. If the sign-in needs a person (MFA, SSO), run portolan auth login --url <sign-in page> --out ./.portolan/state/auth.json --wait-for <signed-in path> instead, and add --storage-state ./.portolan/state/auth.json to every map command.
    - Inventory the app from BOTH the repository and the live app. Read routes, API handlers, forms, buttons, menus, and existing tests. If you have no repository access, browse the app itself and treat every page, link, form, and button you find as a capability.
    - You may use your own browser tool for reconnaissance. That does not record a Portolan trace. When a capability must become an op, record one run through Portolan's MCP browser tools: open_url(url, intent) or open_site(site) -> fallback_begin -> view/act/read -> fallback_done. Then rebuild with --traces-dir. A run in your own browser tool cannot become an op.
@@ -115,14 +116,19 @@ live DOM (the same DevTools surface) and publishes only what verifies. No
 OpenAPI file and no hand-written JSON.
 
 ```bash
-portolan map build --site herbie \
-  --url http://localhost:3000 \
-  --start "npm run dev" \
-  --verify --publish
+portolan init --site herbie --url http://localhost:3000 \
+  --login /sign-in --fill Email=APP_USER --fill Password=APP_PASSWORD --wait-for /dashboard
+portolan doctor --site      # signs in, loads the app read-only, names what would break
+portolan map auto           # discover, record the gaps, verify, publish
 
 # after the app changes
 portolan map update --site herbie --url http://localhost:3000 --verify --publish
 ```
+
+`map auto` is `map build`, `map record --gaps` (one click per control the crawl
+could not map, in a browser that refuses writes) and `map build --verify
+--publish` in one command. A control whose click sends a write is excluded until
+you opt it in with `portolan policy allow-write`.
 
 Discovery is read-only. Writes publish only after `--verify-writes` or a
 recorded run proves them. Every build writes `draft.json`, `tasks.json`, and

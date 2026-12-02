@@ -16,6 +16,20 @@ You are the author; Portolan is the verifier. Enumerate capabilities from the
 codebase and the live app, then map each one to a verified op or exclude it
 with a reason. Never invent an op.
 
+## Set up once
+
+\`portolan init --site <site> --url <app url>\`; for an app behind a sign-in add
+\`--login <sign-in path> --fill "Email=<USER_VAR>" --fill "Password=<PASSWORD_VAR>" --wait-for <signed-in path>\`
+(env var names, never values). Then \`portolan doctor --site\` and fix every \`fail\`.
+
+## Map in one go
+
+\`portolan map auto\` signs in, discovers, records a run for each gap in a browser
+that refuses writes, verifies, and publishes. A control that sends a write is
+excluded; record it only with the user's OK: \`portolan policy allow-write --site <site> "<label>"\`,
+then \`map auto\` again. Slow pages: \`--wait-for "<css>"\` or \`settleMs\` in the config.
+Then close what is left with the loop.
+
 ## Loop
 
 1. Inventory the codebase: routes, API handlers, forms, buttons, menus, e2e
@@ -24,13 +38,14 @@ with a reason. Never invent an op.
    the crawl cannot see:
    \`portolan map capability add --site <site> --maps ./.portolan/maps --page <page> --kind button --name "<label>" --source code\`
 
-2. Inventory the live app (use a storage state for auth):
-   \`portolan map build --site <site> --maps ./.portolan/maps --url <url> [--storage-state ./.portolan/state/auth.json] --verify --publish\`
+2. Inventory the live app (\`map auto\` did this; after a change):
+   \`portolan map build --site <site> --maps ./.portolan/maps --url <url> --verify --publish\`
 
 3. Read the gaps:
    \`portolan map coverage --site <site> --maps ./.portolan/maps --json\`
 
 4. Resolve every \`missing\` and \`stale\` entry:
+   - One click: \`portolan map record --gaps --site <site> --only <id>\`, then rebuild.
    - Your own browser is reconnaissance, not a trace. Record one run through
      Portolan's MCP browser tools: \`open_url(url, intent)\` (or \`open_site\` then
      \`fallback_begin\`), \`view\` / \`act\` / \`read\`, then \`fallback_done(scope_id)\`.

@@ -7,6 +7,8 @@ operations such as search(query), add_to_cart(product_id, size), executed
 through the cheapest verified path, with write safety (declared effects,
 confirmation for irreversible writes, unknown_outcome never retried).
 
+Map an app: portolan init --site <site> --url <app url> [--login <sign-in path> --fill Email=<ENV> --fill Password=<ENV> --wait-for <signed-in path>]; portolan doctor --site; portolan map auto.
+
 Docs: https://abubakarsiddik31.github.io/portolan/
 Source: https://github.com/abubakarsiddik31/portolan
 

@@ -26,6 +26,21 @@ with `--fill Label=ENV_VAR` (repeatable), `--submit <button>` and `--wait-for
 `.portolan/state/auth.json` and points `storageState` at it; it holds env var
 names, never values, and does not sign in. `doctor --site` does.
 
+### `portolan map auto`
+
+Maps the app in one go: signs in again from the saved recipe if the session
+lapsed, discovers `--url` (default: the config's `baseUrl`), records a run for
+each control the crawl could not map in a browser that refuses writes, then
+builds from the crawl and the runs, verifies, and publishes. It prints the
+coverage, the controls excluded as writes with the `policy allow-write` command
+to opt one in, and what to run next.
+
+Options: `--site`, `--url`, `--max-pages <n>`, `--max-gaps <n>`, `--wait-for
+<css|text=…>`, `--settle-ms <n>`, `--storage-state`, `--headed`, `--json`.
+
+The full loop, one step at a time, is `map build`, `map record --gaps`, `map
+build --verify --publish`; see the CLI reference.
+
 ### `portolan serve`
 
 Starts the HTTP and MCP server from the config.
@@ -83,7 +98,7 @@ no write is sent.
 | `page` | `baseUrl` lands signed in, settles, and has controls in the accessibility tree | fail on the sign-in page; warn when loading, empty, or read from the DOM |
 | `egress` | every host the page calls is in the policy's allow list | warn, with the `policy allow` command |
 
-When nothing fails, it prints the `map build` command to run next.
+When nothing fails, it prints the `map auto` command to run next.
 
 ## Exit codes
 

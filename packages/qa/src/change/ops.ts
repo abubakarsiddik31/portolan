@@ -222,33 +222,62 @@ export function applyOps(
           );
         }
         const unlinked: string[] = [];
+        // Cases of one operation and check class prove the same conditions, so a run gives
+        // one check per group with its worst result. One failing case among several passing
+        // ones must not read as a pass just because it ran first.
+        const groups = new Map<string, { conditions: string[]; rows: RunLookup }>();
         for (const row of rows as RunLookup) {
           const operations = row.tags.filter((t) => t.startsWith("op:")).map((t) => t.slice(3));
           const klass = row.tags.find((t) => t.startsWith("api:"))?.slice(4);
-          const matched = record.conditions.filter(
-            (item) =>
-              item.operation !== undefined &&
-              operations.includes(item.operation) &&
-              (item.class === undefined || item.class === klass),
-          );
+          const matched = record.conditions
+            .filter(
+              (item) =>
+                item.operation !== undefined &&
+                operations.includes(item.operation) &&
+                (item.class === undefined || item.class === klass),
+            )
+            .map((item) => item.id);
           if (matched.length === 0) {
             unlinked.push(row.case_id);
             continue;
           }
+          const key = matched.join(",");
+          const group = groups.get(key) ?? { conditions: matched, rows: [] };
+          group.rows.push(row);
+          groups.set(key, group);
+        }
+        for (const group of groups.values()) {
+          const worst =
+            group.rows.find((row) => row.status === "fail") ??
+            group.rows.find((row) => row.status === "error") ??
+            group.rows.find((row) => row.status === "pass") ??
+            group.rows[0];
+          if (worst === undefined) continue;
+          const failed = group.rows.filter(
+            (row) => row.status === "fail" || row.status === "error",
+          );
           const added = {
             id: nextId("x", record.checks),
             kind: "case" as const,
-            ref: `${op.run_id}/${row.case_id}`,
-            status: row.status,
-            conditions: matched.map((item) => item.id),
-            summary: row.summary.slice(0, 1_000),
+            ref: `${op.run_id}/${worst.case_id}`,
+            status: worst.status,
+            conditions: group.conditions,
+            summary:
+              failed.length === 0
+                ? `${group.rows.length} case(s) in ${op.run_id}: ${worst.summary}`.slice(0, 1_000)
+                : `${failed.length} of ${group.rows.length} case(s) in ${op.run_id} did not pass; ${worst.case_id}: ${worst.summary}`.slice(
+                    0,
+                    1_000,
+                  ),
             at,
           };
           record.checks.push(added);
           created.push(added.id);
         }
         const linked = created.length - before;
-        notes.push(`linked ${linked} case result(s) to conditions by operation and check class`);
+        notes.push(
+          `linked ${(rows as RunLookup).length - unlinked.length} case result(s) as ${linked} check(s), worst result per operation and check class`,
+        );
         if (unlinked.length > 0) {
           notes.push(
             `${unlinked.length} result(s) matched no condition: ${unlinked.slice(0, 5).join(", ")}${unlinked.length > 5 ? "..." : ""}`,

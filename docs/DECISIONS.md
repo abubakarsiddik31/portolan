@@ -680,6 +680,68 @@ not delivering; a QA surface that works on day one does not depend on it.
 
 ---
 
+## ADR-012 — QA is change-centred and delegates suites to the project's own tools
+
+**Status:** Accepted, 2026-12-03
+**Deciders:** Abubakar Siddik
+**Related:** ADR-010, ADR-011; [QA.md](./QA.md) §9.6
+
+### Context
+
+The HTTP engine (ADR-011) generates a suite from an OpenAPI file. Run against a
+real FastAPI backend with 271 operations, it produced 354 shallow cases, could not
+create the central resource (multipart), and passed invalid-input cases on a 401.
+A developer shipping a feature needs something else: a risk-based test design for
+that change, the checks run with evidence, bugs written up, a verdict they can
+trust, and a record that survives the session. Portolan is not a standalone
+product; an agent such as Claude uses it. Regression suites already exist in
+pytest, vitest, Playwright and Schemathesis.
+
+### Decision
+
+1. **The unit is the change, not the suite.** A record per feature or fix holds the
+   criteria, risks, conditions by design technique, checks, findings, sessions and
+   a verdict. It is a committed JSON file with a Markdown twin.
+2. **The agent is the QA engineer; Portolan is the instrument.** The agent designs,
+   explores and judges. Portolan supplies safe probes, scoping (including the spec's
+   operation diff), evidence, the record and the verdict.
+3. **The verdict is computed in code.** A case result is read from the run store; a
+   manual note never proves a high-risk condition; a finding is fixed only by a
+   passing run made after the failure; a waiver needs a reason. The agent cannot
+   argue its way to a pass.
+4. **Suites stay in the project's own tools.** Operators declare named tools; the
+   agent runs one by name, never a command line, with no shell, a confined working
+   directory, an environment allowlist and scrubbed output. JUnit is the exchange
+   format, and a run with no tests is an error.
+5. **Nothing already built is removed.** The generated API suite becomes the agent's
+   cheap baseline for the operations a change touches, not the deliverable.
+
+### Alternatives rejected
+
+| Alternative | Why rejected |
+|---|---|
+| **Keep the suite as the product** | Measured on a real backend: shallow breadth, false passes, no memory of what was tested or found. |
+| **Let the agent state the verdict** | An agent under pressure to finish will call it done. The exit criteria are code. |
+| **Free-form tool commands from the agent** | Widens what may run to anything the agent is talked into. Named, operator-declared tools keep the allowlist with the operator. |
+| **A bespoke Schemathesis adapter** | Not installed locally and its flags unverified; a tool config recipe covers it without code that can rot. |
+| **Store records in SQLite** | No migration path for the store; a JSON file is reviewable in the pull request. |
+
+### Consequences
+
+- A record is only as good as the conditions in it; the design proposal is a
+  skeleton, and the playbook skill tells the agent to show the plan before running.
+- A tool that cannot emit JUnit is attached by exit code only (`"report": "exit"`).
+- Multipart bodies are still unsupported, so some resources cannot be created by
+  the generated suite; a hand-written case or a project test covers them.
+
+### Revisit triggers
+
+1. Agents routinely waive high-risk conditions to reach a pass.
+2. Teams want records posted to pull requests or trackers automatically.
+3. A tool other than JUnit emitters needs first-class result parsing.
+
+---
+
 ## Related decisions (one-line rationale)
 
 | Decision | Why |

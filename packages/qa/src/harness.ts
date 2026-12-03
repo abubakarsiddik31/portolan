@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { PORTOLAN_DIR } from "@abubakarsiddiik/protocol";
 
 import { QA_API_SKILL } from "./api/skill.js";
+import { QA_CHANGE_SKILL } from "./change/skill.js";
 import {
   DEFAULT_QA_CONFIG,
   LEGACY_QA_CONFIG_FILE,
@@ -134,6 +135,7 @@ export function qaInit(options: QaInitOptions = {}): QaInitResult {
 
   const skillPath = join(root, PORTOLAN_DIR, "skills", "portolan-qa", "SKILL.md");
   write(skillPath, QA_SKILL);
+  write(join(root, PORTOLAN_DIR, "skills", "portolan-qa-change", "SKILL.md"), QA_CHANGE_SKILL);
   if (options.apiSkill === true) {
     write(join(root, PORTOLAN_DIR, "skills", "portolan-qa-api", "SKILL.md"), QA_API_SKILL);
   }

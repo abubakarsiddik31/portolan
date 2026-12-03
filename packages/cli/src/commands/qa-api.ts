@@ -6,6 +6,7 @@ import {
   apiGenerate,
   apiInit,
   apiPlan,
+  change,
   type QaConfig,
   type QaService,
 } from "@abubakarsiddiik/qa";
@@ -26,7 +27,8 @@ Commands:
 
 Options: --latency-ms N (0 turns the latency check off), --max-invalid N,
          --profiles A,B (two environment profiles: checks that B cannot reach what A made),
-         --prune (generate: remove stale untouched cases), --dry-run, --json
+         --prune (generate: remove stale untouched cases), --dry-run, --json,
+         --for-change ID | --operations a,b (generate only for what a change touches)
 Then:    portolan qa verify --suite api --env NAME --as PROFILE
 `;
 
@@ -99,8 +101,16 @@ export async function runQaApi(
 
     case "generate":
     case "sync": {
+      const forChange = stringFlag(args, "for-change");
+      const named = stringFlag(args, "operations")
+        ?.split(",")
+        .map((item) => item.trim())
+        .filter((item) => item !== "");
+      const only =
+        named ?? (forChange === undefined ? undefined : change.changeOperations(config, forChange));
       const report = apiGenerate(config, service, {
         ...options,
+        ...(only !== undefined ? { operations: only } : {}),
         onlyChanged: sub === "sync",
         prune: booleanFlag(args, "prune"),
         dryRun: booleanFlag(args, "dry-run"),

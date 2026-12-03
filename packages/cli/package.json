@@ -1,6 +1,6 @@
 {
   "name": "@abubakarsiddiik/portolan",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "The portolan command: init, auth, map, serve, mcp, verify, export-skills, qa, doctor.",
   "license": "Apache-2.0",
   "type": "module",

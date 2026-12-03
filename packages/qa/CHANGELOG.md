@@ -1,5 +1,21 @@
 # @abubakarsiddiik/qa
 
+## 0.4.0
+
+### Minor Changes
+
+- 97f5a87: Scope a change from the OpenAPI spec and design its tests. `qa_change_start` records the operations the change adds, changes or removes (from the spec at the base ref, or what `qa api generate` last saw). `qa_change_design` proposes risk-tagged conditions per operation (equivalence, boundary, negative, authz, idempotency, state, plus OWASP checks such as mass assignment and data exposure) and lists what the generated cases cannot cover. `qa_api_generate` takes `for_change` or `operations` to build cases only for those operations, and `check.run` links a whole run to conditions by operation and check class. `qa plan --base REF` compares the diff with a chosen ref.
+- 201cc27: Add change QA records. `qa_change_start`, `qa_change_update`, `qa_change_status`, `qa_change_verdict` and `qa_change_record` (and `portolan qa change ...`) let an agent test one feature or fix and keep a durable record: acceptance criteria, risk-tagged test conditions, checks read from real runs, findings, exploratory notes and a verdict. The verdict is computed from exit criteria in code, so a manual note cannot prove a high-risk condition, a fix needs a passing re-run, and a failing condition needs a finding.
+- c15807d: Add the `portolan-qa-change` playbook skill, installed by `qa init`, and finish change QA. `qa change exec`, `qa change import` and `qa change tools` mirror the MCP tools, and `qa api generate` takes `--for-change ID` or `--operations a,b`. A run linked to a record now takes the worst result per condition, so one failing case among several passing ones can no longer read as a pass. Documents the model in QA.md and the guide, with ADR-012.
+- 97f5a87: Harness the project's own test tools from a change record. Declare named tools in `qa.tools` (no shell, working directory confined to the project, environment allowlist, scrubbed logs). `qa_tools` lists them, `qa_exec` runs one and `qa_import` ingests a JUnit file; both attach the result to a change record as evidence for the conditions the agent names. A run with no tests, or only skipped tests, is an error rather than a pass.
+- 19a9034: QA can test a backend over HTTP without a browser, in any language. `portolan qa api init --spec openapi.yaml` points a project at an OpenAPI 3.0/3.1 document (a file, or a URL fetched once and saved), `plan` shows the suite it would generate and what it cannot cover, `generate` writes it as draft cases, and `qa verify --suite api` promotes what passes. The suite follows the Schemathesis check catalog: documented status, content type and schema, no 5xx, invalid input rejected, missing or bad auth refused, create, read back, update, delete and 404 with cleanup, repeated PUT and DELETE, `Idempotency-Key` replay, and with `--profiles owner,other` object-level authorization. Streaming (SSE, NDJSON) and LLM endpoints are checked by properties: event order, terminal event, time to first byte, gaps, assembled text against a JSON Schema, and a pass rate over samples. `sync` updates cases after the spec changes and `coverage` shows operations by check. A hand-edited case is never overwritten.
+  
+  Underneath, a case with `"mode": "http"` is a list of request steps with `save`, `${uniq}`, `teardown`, and `status`, `json`, `header`, `schema`, `latency_ms` and `stream` checks. A request must return 2xx unless a status check says otherwise; effect is derived from the method; an environment's `auth` block reads bearer, header or basic credentials from `QA_*` variables; requests stay on the environment's origin without following redirects; a write that times out is `unknown_outcome` and is never retried. MCP gains `qa_api_import`, `qa_api_plan`, `qa_api_generate` and `qa_api_coverage`, and `qa api init` installs the `portolan-qa-api` skill. Existing browser cases are unchanged.
+
+### Patch Changes
+
+- 1af121c: Fix two false results in `qa api`. An invalid-input case now passes only on a validation status (400, 422 or a 4xx the spec documents), not on any 4xx, so a 401 from a missing or expired token no longer counts as a rejection. A 401 the case did not expect is reported as `auth_missing` instead of `assertion_failed`.
+
 ## 0.3.2
 
 ### Patch Changes

@@ -8,11 +8,11 @@ import {
   caseLookup,
   changeList,
   changeMarkdown,
+  changeOperations,
   designForChange,
   importJunit,
   listTools,
   OpSchema,
-  readRecord,
   runLookup,
   runTool,
   startChange,
@@ -484,18 +484,7 @@ export function createQaMcpServer(service: QaService, deps: QaMcpDeps = {}): Mcp
     async ({ only_changed, prune, dry_run, for_change, operations, ...rest }) =>
       guarded(() => {
         const scope =
-          for_change === undefined
-            ? undefined
-            : (() => {
-                const found = readRecord(qa.config, for_change).scope.operations;
-                if (found === undefined) {
-                  throw new QaError(
-                    "precondition_failed",
-                    `record "${for_change}" has no operation scope`,
-                  );
-                }
-                return [...found.added, ...found.changed];
-              })();
+          for_change === undefined ? undefined : changeOperations(qa.config, for_change);
         const only = operations ?? scope;
         return apiGenerate(qa.config, qa, {
           ...apiOptionsOf(rest),

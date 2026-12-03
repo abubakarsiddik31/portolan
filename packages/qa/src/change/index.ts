@@ -371,3 +371,14 @@ export function attachCheck(
   writeRecord(config, record);
   return statusOf(record);
 }
+
+/** The operations a change adds or changes: what a scoped `qa api generate` builds cases for. */
+export function changeOperations(config: QaConfig, id: string): string[] {
+  const found = readRecord(config, id).scope.operations;
+  if (found === undefined) {
+    throw new QaError("precondition_failed", `record "${id}" has no operation scope`, {
+      next: ["start the change with qa_change_start after qa api init, so the spec diff is known"],
+    });
+  }
+  return [...found.added, ...found.changed];
+}

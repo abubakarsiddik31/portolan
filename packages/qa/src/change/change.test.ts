@@ -348,4 +348,38 @@ describe("the record on disk", () => {
     expect(recordSha({ ...record, updated: "later" })).toBe(recordSha(record));
     expect(recordSha(build([criterion, criterion]))).not.toBe(recordSha(record));
   });
+
+  it("a run with several cases for one condition reads as its worst result, whatever the order", () => {
+    const record = build([
+      criterion,
+      {
+        op: "condition.add",
+        statement: "create rejects bad input",
+        technique: "boundary",
+        risk: "high",
+        criterion: "k1",
+        operation: "createNote",
+        class: "invalid",
+      },
+    ]);
+    const row = (case_id: string, status: "pass" | "fail") => ({
+      case_id,
+      status,
+      summary: status,
+      tags: ["op:createNote", "api:invalid"],
+    });
+    for (const rows of [
+      [row("a", "fail"), row("b", "pass"), row("c", "pass")],
+      [row("a", "pass"), row("b", "pass"), row("c", "fail")],
+    ]) {
+      const { record: linked } = applyOps(record, [{ op: "check.run", run_id: "r1" }], {
+        ...context,
+        lookupRun: () => rows,
+      });
+      expect(linked.checks).toHaveLength(1);
+      expect(linked.checks[0]?.status).toBe("fail");
+      expect(linked.checks[0]?.summary).toMatch(/1 of 3 case\(s\)/);
+      expect(conditionState(linked, linked.conditions[0] as never)).toBe("failing");
+    }
+  });
 });

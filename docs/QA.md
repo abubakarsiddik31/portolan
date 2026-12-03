@@ -647,6 +647,87 @@ The happy path is skipped for credential bodies and for path parameters that
 no chain creates. OpenAPI 3.0/3.1 only: no Swagger 2, GraphQL or gRPC. Only
 local `$ref` is followed.
 
+### 9.6 Change QA (`qa change`)
+
+A suite answers "does the product still work". A change needs a different
+answer: "was this feature or fix tested properly, and what did we find". The
+agent is the QA engineer; Portolan is its instrument. It supplies safe probes,
+scoping, evidence, a record that outlives the session, and a verdict computed
+in code. Regression suites stay in the project's own tools (pytest, vitest,
+Playwright, Schemathesis); Portolan runs and reads them.
+
+**The record** is `.portolan/qa/records/<id>.json`, committed, with a Markdown
+twin for the pull request. It holds the acceptance criteria, risks, test
+conditions (each with a design technique and a risk), checks (what ran), findings
+(severity, steps, expected, actual), exploratory sessions, the regression tests
+that now guard the feature, and the verdict. Evidence stays in the run store.
+
+**Flow.** `qa change start` records the scope; for an API project that includes
+the operations the change adds, changes or removes (the spec at the base ref
+compared with the spec now, falling back to what `qa api generate` last saw).
+`qa change design` proposes conditions per operation by technique (equivalence,
+boundary, negative, authorization, idempotency, state) with a risk, plus OWASP
+API prompts (mass assignment, data exposure, rate limits), and lists what the
+generated cases cannot cover. The agent edits the design with `qa change update`
+(`condition.add`, `condition.set`, `risk.add`, `session.add`), shows it for
+approval, then runs it: `qa api generate --for-change ID` builds cases only for
+what the change touches, `qa run` runs them, and the `check.run` op links the
+results to conditions by operation and check class (a condition with several
+cases takes the worst result). `qa change exec TOOL` runs a declared external
+tool and `qa change import FILE` reads a JUnit file; both attach what they find.
+
+**The verdict is computed, never chosen.** `qa change verdict` returns `pass`,
+`conditional`, `blocked` or `fail`, and a `next` list:
+
+- every acceptance criterion has a condition, and each is passing or waived;
+- every critical or high-risk condition is passing or waived, shown by a run
+  (a manual note proves only low and medium risk);
+- no open critical or high finding; a failing condition needs a finding;
+- a finding is `fixed` only with a passing run made after the failure that
+  covers the condition; `wontfix` needs a reason;
+- a waiver needs a reason, gives `conditional`, and a high-risk waiver flags a
+  sign-off; an edit to the record makes an issued verdict stale.
+
+A case result is read from the run store, so a run id the harness did not
+produce is refused. `qa change verdict` exits non-zero for anything but `pass`,
+so CI can gate on it.
+
+**External tools.** The operator declares named tools in the `qa` config block;
+the agent runs one by name and never supplies a command line.
+
+```json
+{
+  "qa": {
+    "tools": {
+      "pytest": {
+        "command": ["uv", "run", "pytest", "-q", "--junitxml={report}"],
+        "cwd": "backend",
+        "description": "backend tests"
+      },
+      "schemathesis": {
+        "command": ["st", "run", "{spec}", "--url", "{base_url}",
+                    "--include-method", "GET", "--header", "Authorization: Bearer {env:QA_API_TOKEN}"],
+        "env": ["QA_API_TOKEN"],
+        "report": "exit"
+      }
+    }
+  }
+}
+```
+
+There is no shell, `cwd` stays inside the project, only listed `QA_*` variables
+(and a short safe set) reach the tool, placeholders are `{report}`, `{root}`,
+`{spec}`, `{base_url}` and `{env:QA_NAME}`, and output is scrubbed and
+truncated. A tool marked `"writes": true` runs only against an environment with
+`writes` on. With `"report": "junit"` (the default) a run with no tests, or only
+skipped tests, is an error rather than a pass. The Schemathesis entry is a
+recipe: check its flags with `st run --help` for the version you installed.
+
+MCP: `qa_change_start`, `qa_change_design`, `qa_change_update`,
+`qa_change_status`, `qa_change_verdict`, `qa_change_record`, `qa_tools`,
+`qa_exec`, `qa_import`; `qa_api_generate` takes `for_change` or `operations`.
+The skill `portolan-qa-change`, installed by `qa init`, is the playbook.
+
 ## 10. Configuration
 
 `.portolan/config.json` gains a `qa` block; `DefaultQaConfig` supplies the rest.

@@ -19,6 +19,11 @@ Commands:
   update <id> --ops FILE apply edits from a JSON array of operations (see qa_change_update)
   verdict <id>           the verdict from the exit criteria (--finish stores it on the record)
   record <id>            the record as Markdown (--out FILE to write it)
+  tools                  the external test tools declared under qa.tools
+  exec <tool> --record ID --conditions c1,c2
+                         run a declared tool (--env NAME) and attach its JUnit result
+  import <junit> --record ID --conditions c1,c2
+                         attach a JUnit file from CI (a path inside the project)
 
 The verdict is computed, never chosen: every criterion met, every high-risk condition
 run and passing, no open critical or high finding, no unexplained failure.
@@ -183,6 +188,70 @@ export async function runQaChange(
           out(markdown);
         }
         return 0;
+      }
+
+      case "tools": {
+        const tools = change.listTools(config);
+        return show(tools, () =>
+          tools.length === 0
+            ? "no tools declared: add them under qa.tools in .portolan/config.json"
+            : tools
+                .map(
+                  (tool) =>
+                    `${tool.name}${tool.writes ? " (writes)" : ""}  ${tool.description ?? ""}`,
+                )
+                .join("\n"),
+        );
+      }
+
+      case "exec":
+      case "import": {
+        const record = stringFlag(args, "record");
+        const conditions = (stringFlag(args, "conditions") ?? "")
+          .split(",")
+          .map((item) => item.trim())
+          .filter((item) => item !== "");
+        if (target === undefined) {
+          err(
+            `usage: portolan qa change ${sub} <${sub === "exec" ? "tool" : "junit file"}> [--record ID --conditions c1,c2]`,
+          );
+          return 2;
+        }
+        if (record !== undefined && conditions.length === 0) {
+          err("name the conditions this result proves with --conditions c1,c2");
+          return 2;
+        }
+        const env = stringFlag(args, "env");
+        const result =
+          sub === "exec"
+            ? await change.runTool(config, target, env === undefined ? {} : { env })
+            : change.importJunit(config, target);
+        const status =
+          record === undefined
+            ? undefined
+            : change.attachCheck(config, record, {
+                kind: sub === "exec" ? "tool" : "import",
+                ref:
+                  sub === "exec"
+                    ? `tool:${target}/${(result as { id: string }).id}`
+                    : `import:${target}`,
+                status: result.status,
+                conditions,
+                summary: result.summary,
+              });
+        out(
+          json
+            ? JSON.stringify(
+                { ...result, ...(status ? { standing: status.verdict.state } : {}) },
+                null,
+                2,
+              )
+            : [
+                `${result.status}: ${result.summary}`,
+                ...(status ? [`the record now stands at ${status.verdict.state}`] : []),
+              ].join("\n"),
+        );
+        return result.status === "pass" ? 0 : 1;
       }
 
       default:

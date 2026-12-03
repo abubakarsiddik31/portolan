@@ -145,3 +145,30 @@ describe("qaInit apiSkill", () => {
     expect(skill).toMatch(/Never point a write at production/);
   });
 });
+
+describe("qaInit change skill", () => {
+  it("installs the change playbook, which sends the agent through the verdict tool", () => {
+    const root = mkdtempSync(join(tmpdir(), "portolan-qa-init-"));
+    qaInit({ root, mcpCommand: QA_MCP_CLI });
+    const skill = readFileSync(
+      join(root, ".portolan", "skills", "portolan-qa-change", "SKILL.md"),
+      "utf8",
+    );
+    expect(skill).toMatch(/^---\nname: portolan-qa-change\ndescription: .+\n---\n/);
+    for (const tool of [
+      "qa_change_start",
+      "qa_change_design",
+      "qa_change_update",
+      "qa_change_verdict",
+      "qa_change_record",
+      "qa_exec",
+      "qa_import",
+      "qa_tools",
+    ]) {
+      expect(skill).toContain(tool);
+    }
+    expect(skill).toMatch(/Never say a change passes/);
+    expect(skill).toMatch(/never see or type a credential/i);
+    expect(skill).toMatch(/Never point a write at production|Never run a write against production/);
+  });
+});

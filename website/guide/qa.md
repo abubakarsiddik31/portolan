@@ -117,6 +117,48 @@ varies. Hints go in the spec under `x-portolan-qa`.
 After the spec changes, `portolan qa api sync` updates the cases for changed
 operations, and `portolan qa api coverage` shows what is covered and verified.
 
+## Test a change
+
+A feature or a fix is tested as a change, not as a whole suite. The agent plays
+the QA engineer and Portolan supplies the instrument: scope, safe probes,
+evidence, a record and a verdict.
+
+```bash
+portolan qa change start "Notes: reject an empty title" --criterion "an empty title is rejected"
+portolan qa change design notes-reject-an-empty-title      # proposed conditions by technique and risk
+portolan qa api generate --for-change notes-reject-an-empty-title
+portolan qa run --suite api --env dev --as admin --allow-unverified
+portolan qa change verdict notes-reject-an-empty-title     # pass, conditional, blocked or fail
+```
+
+Everything is kept in `.portolan/qa/records/<id>.json` with a Markdown summary
+you can paste into the pull request: criteria, conditions, checks, findings with
+steps to reproduce, and the verdict.
+
+The verdict is computed, not chosen. It passes only when every criterion and
+every high-risk condition has a passing run (a note saying "looks fine" does not
+count), no critical or high finding is open, and a bug marked fixed is shown
+fixed by a run made after the failure. A waiver needs a reason and is listed.
+`portolan qa change verdict` exits non-zero unless it is a pass, so CI can gate
+on it.
+
+Your own tests count too. Declare them under `qa.tools` in
+`.portolan/config.json` and the agent runs them by name; Portolan reads their
+JUnit result and attaches it to the record:
+
+```json
+{ "qa": { "tools": { "pytest": {
+  "command": ["uv", "run", "pytest", "-q", "--junitxml={report}"], "cwd": "backend" } } } }
+```
+
+```bash
+portolan qa change exec pytest --record notes-reject-an-empty-title --conditions c3
+portolan qa change import ci-results.xml --record notes-reject-an-empty-title --conditions c3
+```
+
+The agent never supplies a command line, tools run without a shell inside the
+project, and a run with no tests is an error, not a pass.
+
 ## Environments and sign-in
 
 To test dev, QA, and prod without handing the agent a credential, name each
@@ -194,6 +236,10 @@ base64 form, and values shorter than four characters are not scrubbed.
 | `qa_api_plan` | What the API suite would contain, and what it cannot cover |
 | `qa_api_generate` | Write the API suite as draft cases |
 | `qa_api_coverage` | Operations by check: covered, verified, gaps |
+| `qa_change_start` / `qa_change_design` | Open a change record; propose its test design |
+| `qa_change_update` | Add conditions, link runs, write findings, waive with a reason |
+| `qa_change_status` / `qa_change_verdict` / `qa_change_record` | Where it stands; the computed verdict; the Markdown summary |
+| `qa_tools` / `qa_exec` / `qa_import` | Run a declared test tool or read a JUnit file, as evidence on the record |
 
 The same surface is on the CLI as `portolan qa <command>`.
 

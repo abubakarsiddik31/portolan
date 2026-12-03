@@ -16,6 +16,7 @@ import {
 } from "@abubakarsiddiik/qa";
 
 import { booleanFlag, listFlag, numberFlag, parseArgs, stringFlag } from "../args.js";
+import { QA_API_USAGE, runQaApi } from "./qa-api.js";
 
 export const QA_USAGE = `portolan qa <command> [options]
 
@@ -33,6 +34,8 @@ Commands:
   verify                 replay cases and promote verified ones
   sync                   reconcile case files with the local database
   coverage               list routes covered by cases
+  api <command>          test a backend from its OpenAPI spec (init, plan, generate,
+                         sync, coverage); see portolan qa api --help
   report <run_id>        render a run as json, md, or junit
   doctor                 check config, database, and the browser
   mcp                    serve the QA MCP server over stdio
@@ -75,6 +78,24 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
 
   const args = parseArgs(rest);
   const json = booleanFlag(args, "json");
+
+  if (sub === "api" && (args.positional[0] === undefined || rest.includes("help"))) {
+    out(QA_API_USAGE);
+    return args.positional[0] === undefined ? 2 : 0;
+  }
+
+  // `qa api init` works in a fresh repo, so set up .portolan/ first (a no-op when it exists).
+  if (sub === "api" && args.positional[0] === "init") {
+    qaInit({
+      root: stringFlag(args, "dir") ?? process.cwd(),
+      ...(stringFlag(args, "base-url") !== undefined
+        ? { baseUrl: stringFlag(args, "base-url") }
+        : {}),
+      force: false,
+      mcp: booleanFlag(args, "mcp"),
+      mcpCommand: QA_MCP_CLI,
+    });
+  }
 
   if (sub === "init") {
     const root = stringFlag(args, "dir") ?? process.cwd();
@@ -411,6 +432,10 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
       case "mcp": {
         await startQaMcpServer(service);
         return 0;
+      }
+
+      case "api": {
+        return await runQaApi(args, { config: loaded.config, service, out, err, json });
       }
 
       case "generate": {

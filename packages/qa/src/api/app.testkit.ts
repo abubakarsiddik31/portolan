@@ -23,7 +23,16 @@ export type FixtureApp = {
  * It also has routes that misbehave on purpose: `/slow`, `/hang` and `/redirect`.
  */
 export async function startFixtureApp(
-  options: { deleteLeaks?: boolean } = {},
+  options: {
+    /** DELETE answers 204 but keeps the item. */
+    deleteLeaks?: boolean;
+    /** POST /items accepts an empty name. */
+    acceptInvalid?: boolean;
+    /** /items and /me answer without a token. */
+    ignoreAuth?: boolean;
+    /** POST /items crashes (500) on a name that is not a string. */
+    crashOnBadType?: boolean;
+  } = {},
 ): Promise<FixtureApp> {
   const items = new Map<string, { id: string; name: string }>();
   const requests: FixtureApp["requests"] = [];
@@ -51,7 +60,8 @@ export async function startFixtureApp(
   ): true | undefined => {
     const url = new URL(request.url ?? "/", "http://fixture");
     const method = request.method ?? "GET";
-    const authorized = request.headers.authorization === `Bearer ${TEST_TOKEN}`;
+    const authorized =
+      options.ignoreAuth === true || request.headers.authorization === `Bearer ${TEST_TOKEN}`;
     const send = (
       status: number,
       payload?: unknown,
@@ -90,9 +100,21 @@ export async function startFixtureApp(
 
     if (method === "GET" && url.pathname === "/me") return send(200, { id: "u1", name: "Admin" });
 
+    if (method === "GET" && url.pathname === "/items") {
+      return send(200, { items: [...items.values()] });
+    }
+
     if (method === "POST" && url.pathname === "/items") {
-      const parsed = body.length > 0 ? (JSON.parse(body) as { name?: unknown }) : {};
-      if (typeof parsed.name !== "string" || parsed.name.length === 0) {
+      const parsed = parseObject(body);
+      if (options.crashOnBadType === true && typeof parsed.name !== "string") {
+        return send(500, { error: "internal error" });
+      }
+      const empty = typeof parsed.name === "string" && parsed.name.length === 0;
+      if (
+        typeof parsed.name !== "string" ||
+        (empty && options.acceptInvalid !== true) ||
+        parsed.name.length > 50
+      ) {
         return send(400, { error: "name is required" });
       }
       const item = { id: `i${next++}`, name: parsed.name };
@@ -108,7 +130,10 @@ export async function startFixtureApp(
         return item === undefined ? send(404, { error: "not found" }) : send(200, item);
       if (method === "PUT") {
         if (item === undefined) return send(404, { error: "not found" });
-        const parsed = JSON.parse(body) as { name: string };
+        const parsed = parseObject(body);
+        if (typeof parsed.name !== "string" || parsed.name.length === 0) {
+          return send(400, { error: "name is required" });
+        }
         item.name = parsed.name;
         return send(200, item);
       }
@@ -135,4 +160,159 @@ export async function startFixtureApp(
         server.close(() => resolve());
       }),
   };
+}
+
+/** The fixture app's contract, as an OpenAPI 3.0 document. */
+export const FIXTURE_OPENAPI = `openapi: 3.0.3
+info:
+  title: Fixture API
+  version: 1.0.0
+x-portolan-qa:
+  latency_ms: 2000
+security:
+  - bearerAuth: []
+paths:
+  /auth/token:
+    post:
+      operationId: createToken
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: { type: string }
+        "401":
+          description: bad credentials
+  /me:
+    get:
+      operationId: getMe
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+  /items:
+    get:
+      operationId: listItems
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Item"
+    post:
+      operationId: createItem
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemInput"
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "400":
+          description: invalid
+  /items/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getItem
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "404":
+          description: not found
+    put:
+      operationId: updateItem
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemInput"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "404":
+          description: not found
+    delete:
+      operationId: deleteItem
+      responses:
+        "204":
+          description: deleted
+        "404":
+          description: not found
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    ItemInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 50 }
+    Item:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+`;
+
+/** A JSON object body, or `{}` for anything else, so a malformed body is a 400 and never a crash. */
+function parseObject(body: string): { name?: unknown } {
+  try {
+    const value: unknown = JSON.parse(body);
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as { name?: unknown })
+      : {};
+  } catch {
+    return {};
+  }
 }

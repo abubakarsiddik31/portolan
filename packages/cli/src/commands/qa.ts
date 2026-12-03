@@ -17,6 +17,7 @@ import {
 
 import { booleanFlag, listFlag, numberFlag, parseArgs, stringFlag } from "../args.js";
 import { QA_API_USAGE, runQaApi } from "./qa-api.js";
+import { QA_CHANGE_USAGE, runQaChange } from "./qa-change.js";
 
 export const QA_USAGE = `portolan qa <command> [options]
 
@@ -34,6 +35,8 @@ Commands:
   verify                 replay cases and promote verified ones
   sync                   reconcile case files with the local database
   coverage               list routes covered by cases
+  change <command>       test one change like a QA engineer and keep a record (start,
+                         list, status, update, verdict, record); see portolan qa change --help
   api <command>          test a backend from its OpenAPI spec (init, plan, generate,
                          sync, coverage); see portolan qa api --help
   report <run_id>        render a run as json, md, or junit
@@ -78,6 +81,11 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
 
   const args = parseArgs(rest);
   const json = booleanFlag(args, "json");
+
+  if (sub === "change" && (args.positional[0] === undefined || rest.includes("help"))) {
+    out(QA_CHANGE_USAGE);
+    return args.positional[0] === undefined ? 2 : 0;
+  }
 
   if (sub === "api" && (args.positional[0] === undefined || rest.includes("help"))) {
     out(QA_API_USAGE);
@@ -433,6 +441,10 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
       case "mcp": {
         await startQaMcpServer(service);
         return 0;
+      }
+
+      case "change": {
+        return await runQaChange(args, { config: loaded.config, service, out, err, json });
       }
 
       case "api": {

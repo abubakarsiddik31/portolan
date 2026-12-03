@@ -3,6 +3,16 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import { apiCoverage, apiGenerate, apiInit, apiPlan } from "./api/project.js";
+import {
+  caseLookup,
+  changeList,
+  changeMarkdown,
+  OpSchema,
+  startChange,
+  statusChange,
+  updateChange,
+  verdictChange,
+} from "./change/index.js";
 import { QaError } from "./errors.js";
 import { renderJUnit, renderMarkdown } from "./report.js";
 import type { CaseResult } from "./runner.js";
@@ -473,6 +483,79 @@ export function createQaMcpServer(service: QaService, deps: QaMcpDeps = {}): Mcp
       inputSchema: { ...API_OPTIONS },
     },
     async (input) => guarded(() => apiCoverage(qa.config, qa, apiOptionsOf(input)))(),
+  );
+
+  server.registerTool(
+    "qa_change_start",
+    {
+      description:
+        "Open a QA record for one change (a feature or fix). Records the base ref and the files the change touches. Then add acceptance criteria and design test conditions with qa_change_update. Use qa_change_status to see all records or one.",
+      inputSchema: {
+        title: z.string().trim().min(1).max(300).describe("What is being tested, in a few words."),
+        id: z.string().optional().describe("Record id; defaults to a slug of the title."),
+        base: z
+          .string()
+          .optional()
+          .describe("Git ref the change is compared with; default is the configured base."),
+        criteria: z
+          .array(z.string().trim().min(1).max(2000))
+          .max(30)
+          .optional()
+          .describe("Acceptance criteria stated by the user or the ticket. Ask if none exist."),
+      },
+    },
+    async ({ title, id, base, criteria }) =>
+      guarded(() => startChange(qa.config, { title, id, base, criteria }))(),
+  );
+
+  server.registerTool(
+    "qa_change_update",
+    {
+      description:
+        "Edit a QA record with small checked operations: criterion.add, risk.add, condition.add (technique + risk), condition.set (block or waive with a reason), check.case (a run id and case id, read from the store so the result cannot be claimed), check.manual (your own observation; it cannot prove a high-risk condition), finding.add, finding.set (fixed needs a passing check run after the fix), session.add (exploratory charter and notes), promote. Returns the new ids and the standing.",
+      inputSchema: {
+        id: z.string().min(1).describe("Record id."),
+        ops: z.array(OpSchema).min(1).max(50),
+      },
+    },
+    async ({ id, ops }) =>
+      guarded(() =>
+        updateChange(qa.config, id, ops, { lookupCase: caseLookup((run) => qa.getRun(run)) }),
+      )(),
+  );
+
+  server.registerTool(
+    "qa_change_status",
+    {
+      description:
+        "Where a QA record stands: each condition's state (passing, failing, not run, manual only, waived...), open findings, the verdict it would get now, and what to do next. Without an id, lists the records.",
+      inputSchema: { id: z.string().optional() },
+    },
+    async ({ id }) =>
+      guarded(() =>
+        id === undefined ? { records: changeList(qa.config) } : statusChange(qa.config, id),
+      )(),
+  );
+
+  server.registerTool(
+    "qa_change_verdict",
+    {
+      description:
+        "The verdict, computed from the exit criteria: every criterion met, every high-risk condition run and passing, no open critical or high finding, no unexplained failure. You cannot choose it. It returns what is missing. Set finish to store it on the record; editing the record afterwards makes it stale.",
+      inputSchema: { id: z.string().min(1), finish: z.boolean().optional() },
+    },
+    async ({ id, finish }) =>
+      guarded(() => verdictChange(qa.config, id, finish === undefined ? {} : { finish }))(),
+  );
+
+  server.registerTool(
+    "qa_change_record",
+    {
+      description:
+        "The QA record as Markdown: scope, criteria, risks, conditions with results, checks, findings, sessions and the verdict. Paste it in the pull request. The same text is saved beside the record.",
+      inputSchema: { id: z.string().min(1) },
+    },
+    async ({ id }) => guarded(() => ({ markdown: changeMarkdown(qa.config, id) }))(),
   );
 
   return server;

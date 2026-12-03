@@ -12,6 +12,7 @@ const BOOLEAN_FLAGS = new Set([
   "allow-unverified",
   "changed",
   "dry-run",
+  "finish",
   "include-quarantined",
   "mcp",
   "force",

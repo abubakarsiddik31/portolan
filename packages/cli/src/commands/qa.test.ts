@@ -224,3 +224,81 @@ describe("runQa doctor", () => {
     expect(text).toContain("→ run portolan qa init");
   });
 });
+
+describe("runQa api", () => {
+  const spec = `openapi: 3.0.3
+info: { title: Tiny API, version: "1" }
+paths:
+  /health:
+    get:
+      operationId: health
+      security: []
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, required: [ok], properties: { ok: { type: boolean } } }
+  /things:
+    post:
+      operationId: createThing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [name], properties: { name: { type: string, minLength: 1 } } }
+      responses:
+        "201": { description: created }
+`;
+
+  async function api(root: string, ...argv: string[]): Promise<{ code: number; text: string }> {
+    const lines: string[] = [];
+    const code = await runQa(
+      ["api", ...argv, "--dir", root, "--config", join(root, ".portolan", "config.json")],
+      { out: (line) => void lines.push(line), err: (line) => void lines.push(line) },
+    );
+    return { code, text: lines.join("\n") };
+  }
+
+  it("init works in a fresh repo that has only an OpenAPI file, then plan, generate and coverage", async () => {
+    const root = tempRoot();
+    writeFileSync(join(root, "openapi.yaml"), spec, "utf8");
+
+    const init = await api(root, "init", "--spec", "openapi.yaml");
+    expect(init.code).toBe(0);
+    expect(init.text).toContain("Tiny API (OpenAPI 3.0.3): 2 operations");
+    expect(existsSync(join(root, ".portolan", "qa", "api.json"))).toBe(true);
+
+    const plan = await api(root, "plan");
+    expect(plan.code).toBe(0);
+    expect(plan.text).toMatch(/2 operations -> \d+ cases/);
+    expect(plan.text).toContain("send a write request");
+    expect(existsSync(join(root, ".portolan", "qa", "cases", "api"))).toBe(false);
+
+    const generate = await api(root, "generate", "--json");
+    const report = JSON.parse(generate.text) as { written: string[] };
+    expect(report.written).toEqual(
+      expect.arrayContaining(["api/health/happy", "api/creatething/invalid/missing-name"]),
+    );
+    expect(existsSync(join(root, ".portolan", "qa", "cases", "api", "health", "happy.json"))).toBe(
+      true,
+    );
+    expect(existsSync(join(root, ".portolan", "qa", "suites", "api.json"))).toBe(true);
+
+    const coverage = await api(root, "coverage");
+    expect(coverage.code).toBe(0);
+    expect(coverage.text).toContain("GET /health");
+    expect(coverage.text).toMatch(/draft 0\/1/);
+  });
+
+  it("without a spec, plan says how to set one up, and the usage is shown for a bare `api`", async () => {
+    const root = configRoot();
+    const plan = await api(root, "plan");
+    expect(plan.code).toBe(2);
+    expect(plan.text).toContain("no OpenAPI spec is set up");
+
+    const lines: string[] = [];
+    expect(await runQa(["api"], { out: (line) => void lines.push(line) })).toBe(2);
+    expect(lines.join("\n")).toContain("portolan qa api <command>");
+  });
+});

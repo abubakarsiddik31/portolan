@@ -65,6 +65,58 @@ password never lands in a case file.
 Fixtures resolve at run time from `.portolan/qa/fixtures.json`; secrets are
 env references. Evidence is redacted before it is written.
 
+## Test a backend
+
+Any backend, in any language, with no browser. Give Portolan the OpenAPI spec
+and it tests the API the way a QA engineer would: every operation, its bad
+input, its auth, the lifecycle of what it creates, and what happens when a
+request repeats.
+
+```bash
+portolan qa api init --spec openapi.yaml     # or a URL, e.g. http://localhost:8000/openapi.json
+portolan qa api plan                          # what it would test, and what it cannot
+portolan qa api generate                      # draft cases under .portolan/qa/cases/api/
+portolan qa verify --suite api --env dev --as admin
+```
+
+`init` works in a repo that contains only the spec, and installs the
+`portolan-qa-api` skill so your agent knows the loop.
+
+Name the environment in `.portolan/config.json`, with credentials read from
+`QA_*` environment variables:
+
+```json
+{
+  "environments": {
+    "dev": {
+      "baseUrl": "http://localhost:8000",
+      "writes": true,
+      "auth": { "admin": { "type": "bearer", "env": "QA_ADMIN_TOKEN" } }
+    }
+  }
+}
+```
+
+`writes` is off by default, so a new environment can only read. Point writes at
+a dev or QA environment, never production. A POST that only reads, such as a
+search or an LLM completion, runs on a read-only environment once you list it:
+`"safeRequests": ["POST /v1/chat"]`.
+
+What it generates, from the Schemathesis check catalog: the documented status,
+content type and schema; no 5xx; invalid input rejected with a 4xx; missing or
+bad auth refused; create, read back, update, delete and then 404, with cleanup;
+repeated PUT and DELETE and `Idempotency-Key` replay; and, with
+`--profiles owner,other`, that one account cannot reach another's object.
+Whatever it cannot cover is listed with a reason, never skipped silently.
+
+Streaming and LLM endpoints are checked by properties: the event order, a
+terminal event, time to first byte, gaps, assembled text that must parse and
+match a JSON Schema, and a pass rate over several samples for output that
+varies. Hints go in the spec under `x-portolan-qa`.
+
+After the spec changes, `portolan qa api sync` updates the cases for changed
+operations, and `portolan qa api coverage` shows what is covered and verified.
+
 ## Environments and sign-in
 
 To test dev, QA, and prod without handing the agent a credential, name each
@@ -138,6 +190,10 @@ base64 form, and values shorter than four characters are not scrubbed.
 | `qa_repair` | Recover a broken locator from a failed run |
 | `qa_coverage` | Routes covered by cases, and the gaps |
 | `qa_report` | JSON, markdown, or JUnit XML for a run |
+| `qa_api_import` | Point the project at an OpenAPI spec; optionally generate the suite |
+| `qa_api_plan` | What the API suite would contain, and what it cannot cover |
+| `qa_api_generate` | Write the API suite as draft cases |
+| `qa_api_coverage` | Operations by check: covered, verified, gaps |
 
 The same surface is on the CLI as `portolan qa <command>`.
 

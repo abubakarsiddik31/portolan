@@ -1,0 +1,8 @@
+---
+"@abubakarsiddiik/qa": minor
+"@abubakarsiddiik/portolan": minor
+---
+
+QA can test a backend over HTTP without a browser, in any language. `portolan qa api init --spec openapi.yaml` points a project at an OpenAPI 3.0/3.1 document (a file, or a URL fetched once and saved), `plan` shows the suite it would generate and what it cannot cover, `generate` writes it as draft cases, and `qa verify --suite api` promotes what passes. The suite follows the Schemathesis check catalog: documented status, content type and schema, no 5xx, invalid input rejected, missing or bad auth refused, create, read back, update, delete and 404 with cleanup, repeated PUT and DELETE, `Idempotency-Key` replay, and with `--profiles owner,other` object-level authorization. Streaming (SSE, NDJSON) and LLM endpoints are checked by properties: event order, terminal event, time to first byte, gaps, assembled text against a JSON Schema, and a pass rate over samples. `sync` updates cases after the spec changes and `coverage` shows operations by check. A hand-edited case is never overwritten.
+
+Underneath, a case with `"mode": "http"` is a list of request steps with `save`, `${uniq}`, `teardown`, and `status`, `json`, `header`, `schema`, `latency_ms` and `stream` checks. A request must return 2xx unless a status check says otherwise; effect is derived from the method; an environment's `auth` block reads bearer, header or basic credentials from `QA_*` variables; requests stay on the environment's origin without following redirects; a write that times out is `unknown_outcome` and is never retried. MCP gains `qa_api_import`, `qa_api_plan`, `qa_api_generate` and `qa_api_coverage`, and `qa api init` installs the `portolan-qa-api` skill. Existing browser cases are unchanged.

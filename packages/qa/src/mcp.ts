@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
+import { apiCoverage, apiGenerate, apiInit, apiPlan } from "./api/project.js";
 import { QaError } from "./errors.js";
 import { renderJUnit, renderMarkdown } from "./report.js";
 import type { CaseResult } from "./runner.js";
@@ -62,6 +63,40 @@ function guarded<T>(run: () => Promise<T> | T) {
       if (error instanceof QaError) return failure(error.code, error.message, error.details);
       return failure("harness_error", error instanceof Error ? error.message : String(error));
     }
+  };
+}
+
+/** Generation options shared by the API tools. */
+const API_OPTIONS = {
+  latency_ms: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("Latency ceiling for each generated case, in ms. 0 leaves the check out."),
+  max_invalid: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("Most invalid-input cases generated per operation."),
+  profiles: z
+    .tuple([z.string().min(1), z.string().min(1)])
+    .optional()
+    .describe(
+      "Two environment profiles [owner, other] for the authorization checks: the second must not reach what the first made.",
+    ),
+};
+
+function apiOptionsOf(input: {
+  latency_ms?: number | undefined;
+  max_invalid?: number | undefined;
+  profiles?: [string, string] | undefined;
+}) {
+  return {
+    ...(input.latency_ms !== undefined ? { latencyMs: input.latency_ms } : {}),
+    ...(input.max_invalid !== undefined ? { maxInvalid: input.max_invalid } : {}),
+    ...(input.profiles !== undefined ? { profiles: input.profiles } : {}),
   };
 }
 
@@ -376,6 +411,68 @@ export function createQaMcpServer(service: QaService, deps: QaMcpDeps = {}): Mcp
           ...(from_run !== undefined ? { fromRun: from_run } : {}),
         }),
       )(),
+  );
+
+  server.registerTool(
+    "qa_api_import",
+    {
+      description:
+        "Point the project at an OpenAPI 3.0/3.1 spec (a file in the repo, or a URL, fetched once and saved) so its backend can be tested over HTTP, in any language. Set generate to also write the default suite as draft cases. Returns what could not be covered; that list is the to-do list.",
+      inputSchema: {
+        spec: z.string().min(1).describe("Path to the spec file, or an http(s) URL serving it."),
+        generate: z.boolean().optional().describe("Also generate the draft suite."),
+        ...API_OPTIONS,
+      },
+    },
+    async ({ spec, generate, ...rest }) =>
+      guarded(async () => {
+        const imported = await apiInit(qa.config, { spec, confine: true });
+        if (generate !== true) return imported;
+        return { ...imported, generated: apiGenerate(qa.config, qa, apiOptionsOf(rest)) };
+      })(),
+  );
+
+  server.registerTool(
+    "qa_api_plan",
+    {
+      description:
+        "Show what the default API suite would contain: cases per check, which write, which leave data behind, and what is uncovered and why. Writes nothing.",
+      inputSchema: { ...API_OPTIONS },
+    },
+    async (input) => guarded(() => apiPlan(qa.config, apiOptionsOf(input)))(),
+  );
+
+  server.registerTool(
+    "qa_api_generate",
+    {
+      description:
+        "Write the default API suite as draft cases from the spec. A case someone edited is kept, never overwritten. qa_verify promotes a draft. With only_changed, only operations that changed in the spec are updated and new ones are listed. Use dry_run to preview.",
+      inputSchema: {
+        only_changed: z.boolean().optional(),
+        prune: z.boolean().optional().describe("Delete cases whose operation left the spec."),
+        dry_run: z.boolean().optional(),
+        ...API_OPTIONS,
+      },
+    },
+    async ({ only_changed, prune, dry_run, ...rest }) =>
+      guarded(() =>
+        apiGenerate(qa.config, qa, {
+          ...apiOptionsOf(rest),
+          ...(only_changed !== undefined ? { onlyChanged: only_changed } : {}),
+          ...(prune !== undefined ? { prune } : {}),
+          ...(dry_run !== undefined ? { dryRun: dry_run } : {}),
+        }),
+      )(),
+  );
+
+  server.registerTool(
+    "qa_api_coverage",
+    {
+      description:
+        "Operations by check class: which are generated, which are verified, which gaps and why, and how the spec has drifted since the cases were generated.",
+      inputSchema: { ...API_OPTIONS },
+    },
+    async (input) => guarded(() => apiCoverage(qa.config, qa, apiOptionsOf(input)))(),
   );
 
   return server;

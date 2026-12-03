@@ -613,6 +613,8 @@ export class QaService {
           ...(this.ledger !== undefined ? { ledger: this.ledger } : {}),
         });
         results.push(...outcome.results);
+        // A write whose outcome is unknown may have happened; another replay could do it twice.
+        if (outcome.results.some((item) => item.fail_code === "unknown_outcome")) break;
       }
 
       // A case marked expect_failure is promoted when it fails the same way on
@@ -724,7 +726,7 @@ export class QaService {
     name: string;
     base_url: string;
     writes: boolean;
-    profiles: { name: string; session: boolean }[];
+    profiles: { name: string; session: boolean; credentials: boolean }[];
   }[] {
     return Object.values(this.config.environments).map((environment) => ({
       name: environment.name,
@@ -733,6 +735,7 @@ export class QaService {
       profiles: environment.profiles.map((profile) => ({
         name: profile,
         session: existsSync(authStatePath(this.config.root, environment.name, profile, this.home)),
+        credentials: environment.auth?.[profile] !== undefined,
       })),
     }));
   }
@@ -757,7 +760,11 @@ export class QaService {
    * to run, never a credential.
    */
   private withSessionHint(result: CaseResult, environment: RunEnvironment | undefined): CaseResult {
-    if (environment === undefined || (result.status !== "fail" && result.status !== "error")) {
+    // Only a browser session can expire. A credential-only profile has none.
+    if (
+      environment?.storageState === undefined ||
+      (result.status !== "fail" && result.status !== "error")
+    ) {
       return result;
     }
     const hint = `if the page is a sign-in screen the session expired; a person runs: ${loginCommand(environment.name, environment.profile)}`;

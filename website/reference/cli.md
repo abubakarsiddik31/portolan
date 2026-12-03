@@ -78,6 +78,11 @@ Map flags: `--site`, `--maps`, `--url`, `--base-url`, `--traces-dir`, `--params`
 | `portolan qa sync` | Reconcile case files with the local database. |
 | `portolan qa doctor` | Check config, database, and the browser. |
 | `portolan qa mcp` | Serve the QA MCP server over stdio. |
+| `portolan qa api init --spec FILE\|URL` | Point the project at an OpenAPI 3.0/3.1 spec and install the API skill. |
+| `portolan qa api plan` | Show the API suite it would generate, and what it cannot cover. |
+| `portolan qa api generate` | Write the API suite as draft cases; never overwrites an edited case. |
+| `portolan qa api sync` | After the spec changes, update the cases for changed operations. |
+| `portolan qa api coverage` | Operations by check: covered, verified, and the gaps. |
 
 Selection flags: `--changed`, `--suite NAME`, `--case ID` (repeatable),
 `--tag TAG`, `--all`. Common flags: `--json`, `--config PATH`, `--repeat N`,

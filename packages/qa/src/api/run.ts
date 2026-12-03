@@ -441,7 +441,8 @@ function firstFailure(
   }
 
   if (context.requireSuccess && (response.status < 200 || response.status >= 300)) {
-    if (response.status === 401) return rejectedCredential(context.input, context.index, response, "2xx");
+    if (response.status === 401)
+      return rejectedCredential(context.input, context.index, response, "2xx");
     return new Failure(
       "assertion_failed",
       `${method} ${path} returned ${response.status}; a request with no status check must return 2xx`,
@@ -706,7 +707,9 @@ function nextFor(code: QaErrorCode, id: string): string[] {
     case "unknown_outcome":
       return [`qa result --case ${id}`, "do not retry: check whether the write happened first"];
     case "auth_missing":
-      return ["check the QA_* variable the profile's auth names holds a valid token, then run again"];
+      return [
+        "check the QA_* variable the profile's auth names holds a valid token, then run again",
+      ];
     case "harness_error":
       return ["check that the server is running at the base URL"];
     default:

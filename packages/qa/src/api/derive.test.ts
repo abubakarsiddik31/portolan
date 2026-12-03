@@ -9,7 +9,7 @@ import {
   startFixtureApp,
   TEST_TOKEN,
 } from "./app.testkit.js";
-import { DEFAULT_LATENCY_MS, deriveCases } from "./derive.js";
+import { DEFAULT_LATENCY_MS, deriveCases, rejectionStatus } from "./derive.js";
 import { parseOpenApi } from "./openapi.js";
 
 const spec = parseOpenApi(FIXTURE_OPENAPI, "openapi.yaml");
@@ -48,6 +48,24 @@ describe("deriveCases", () => {
         "api/getme/auth/invalid",
       ]),
     );
+  });
+
+  it("an invalid-input case accepts a validation status, never a 401 or a 404", () => {
+    const invalid = derived.cases.find((item) => item.id === "api/createitem/invalid/missing-name");
+    expect(invalid?.expect).toEqual([{ status: expect.arrayContaining([400, 422]) }]);
+    for (const item of derived.cases.filter((c) => c.id.includes("/invalid/"))) {
+      expect(JSON.stringify(item.expect)).not.toMatch(/4xx|401|403|404/);
+    }
+  });
+
+  it("rejectionStatus adds the 4xx the spec documents, minus the ones that skip validation", () => {
+    const op = (...statuses: string[]) =>
+      ({ responses: statuses.map((status) => ({ status })) }) as Parameters<
+        typeof rejectionStatus
+      >[0];
+    expect(rejectionStatus(op("200"))).toEqual([400, 422]);
+    expect(rejectionStatus(op("200", "409", "413", "422"))).toEqual([400, 409, 413, 422]);
+    expect(rejectionStatus(op("401", "403", "404", "405", "429", "500"))).toEqual([400, 422]);
   });
 
   it("does not build a happy path with a made-up password", () => {

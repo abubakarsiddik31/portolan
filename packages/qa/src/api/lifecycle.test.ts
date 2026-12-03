@@ -122,7 +122,7 @@ describe("deriveSuite: stateful cases", () => {
   it("an invalid update runs against a resource that exists, so a 4xx is the validation", () => {
     const invalid = byId("api/items/invalid/updateitem/missing-name");
     expect(invalid.setup[0]).toMatchObject({ request: { method: "POST", path: "/items" } });
-    expect(invalid.steps[0]).toMatchObject({ expect: [{ status: "4xx" }] });
+    expect(invalid.steps[0]).toMatchObject({ expect: [{ status: [400, 422] }] });
     expect(invalid.tags).toEqual(expect.arrayContaining(["api:invalid", "op:updateItem"]));
     // and it does not claim to cover the create operation's invalid input
     expect(invalid.tags).not.toContain("op:createItem");

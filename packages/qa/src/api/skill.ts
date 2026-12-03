@@ -40,7 +40,7 @@ read its failures, and write the cases the spec cannot say.
      that is a real bug: report it. Do not weaken the case to make it pass.
    - \`precondition_failed\` — an environment with \`writes: false\` refused a
      write. Ask me before changing it.
-   - \`auth_missing\` — a \`QA_*\` variable is not set. Ask me to set it.
+   - \`auth_missing\` — a \`QA_*\` variable is not set, or the API answered 401 so the token is wrong or expired. Ask me to fix the credential; never treat it as an API bug.
    - \`unknown_outcome\` — a write timed out or was cut off and may have
      happened. Stop. Do not retry. Look for what it created.
    - \`harness_error\` — the server is not reachable at the base URL.

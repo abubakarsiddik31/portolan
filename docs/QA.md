@@ -700,6 +700,9 @@ Enforcement, in the runner and engine rather than in the agent-authored case:
 - a `goto`, an `http` op request, or a `url` op navigation off the environment origin fails with `precondition_failed` (a server redirect is not blocked);
 - an `${env.QA_*}` value is resolved only while the page is on that origin;
 - a missing session is `auth_missing` with the sign-in command in `details.next`.
+- an http request answered 401 when the case did not expect it is `auth_missing`, not
+  `assertion_failed`: the credential is wrong or expired, and an invalid-input case never
+  passes on it (it accepts 400, 422 and the 4xx the spec documents for the operation).
 
 Not built yet: keychain-backed `${secret.*}` for scripted sign-in, automatic
 session refresh, and an `auth_expired` probe. Today an expired session is a

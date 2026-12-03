@@ -215,7 +215,7 @@ function deriveInvalid(
         suffix: `invalid/${slug(item.name)}`,
         title: `${label(op)}: rejects invalid input (${item.reason})`,
         steps: [{ request: requestOf(op, item.parts) }],
-        expect: [{ status: "4xx" }],
+        expect: [{ status: rejectionStatus(op) }],
         tags: [],
         notes: mutates(op)
           ? "If the API wrongly accepts this request it may create or change data."
@@ -437,6 +437,20 @@ function happyChecks(op: ApiOperation, options: DeriveOptions): HttpCheck[] {
 
   if (options.latencyMs > 0) checks.push({ latency_ms: options.latencyMs });
   return checks;
+}
+
+/**
+ * What counts as "the API rejected this input": 400 and 422, plus any other 4xx the spec
+ * documents for the operation. Not 401, 403, 404, 405 or 429: those say the request never
+ * reached validation (no or wrong credential, no such route or resource), so accepting
+ * them would let a case pass without testing anything.
+ */
+export function rejectionStatus(op: ApiOperation): number[] {
+  const documented = op.responses
+    .filter((response) => /^4\d\d$/.test(response.status))
+    .map((response) => Number(response.status))
+    .filter((code) => ![401, 403, 404, 405, 429].includes(code));
+  return [...new Set([400, 422, ...documented])].sort((a, b) => a - b);
 }
 
 export function statusOf(success: ApiResponse[]): number | number[] | string {

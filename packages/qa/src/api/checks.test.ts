@@ -104,3 +104,65 @@ describe("schema", () => {
     expect(outcome).toMatchObject({ ok: false });
   });
 });
+
+describe("json any / none / schema", () => {
+  const list = response({
+    json: {
+      items: [
+        { id: "a", n: 1 },
+        { id: "b", n: 2 },
+      ],
+      note: '{"k":1}',
+      fenced: '```json\n{"k":2}\n```',
+    },
+  });
+
+  it("any finds an element by a field, none finds that it is absent", () => {
+    expect(ok({ json: { path: "items", any: { path: "id", equals: "b" } } }, list)).toBe(true);
+    expect(ok({ json: { path: "items", any: { path: "id", equals: "z" } } }, list)).toBe(false);
+    expect(ok({ json: { path: "items", none: { path: "id", equals: "z" } } }, list)).toBe(true);
+    expect(ok({ json: { path: "items", none: { path: "id", equals: "a" } } }, list)).toBe(false);
+  });
+
+  it("says what was looked for and how many elements there were", () => {
+    const outcome = evaluateHttpCheck(
+      { json: { path: "items", any: { path: "id", equals: "z" } } },
+      list,
+    );
+    expect(outcome.ok ? "" : outcome.message).toMatch(
+      /no element of items has id equal to "z" \(2 elements\)/,
+    );
+    const still = evaluateHttpCheck(
+      { json: { path: "items", none: { path: "id", equals: "a" } } },
+      list,
+    );
+    expect(still.ok ? "" : still.message).toMatch(
+      /1 element\(s\) of items still have id equal to "a"/,
+    );
+  });
+
+  it("any and none need an array", () => {
+    const outcome = evaluateHttpCheck(
+      { json: { path: "note", any: { path: "k", equals: 1 } } },
+      list,
+    );
+    expect(outcome.ok ? "" : outcome.message).toMatch(/expected an array/);
+  });
+
+  it("an empty list never satisfies any, and always satisfies none", () => {
+    const empty = response({ json: { items: [] } });
+    expect(ok({ json: { path: "items", any: { path: "id", equals: "a" } } }, empty)).toBe(false);
+    expect(ok({ json: { path: "items", none: { path: "id", equals: "a" } } }, empty)).toBe(true);
+  });
+
+  it("schema parses a string value as JSON first, strips a markdown fence, and reports bad JSON", () => {
+    const schema = { type: "object", required: ["k"], properties: { k: { type: "integer" } } };
+    expect(ok({ json: { path: "note", schema } }, list)).toBe(true);
+    expect(ok({ json: { path: "fenced", schema } }, list)).toBe(true);
+    expect(ok({ json: { path: "items.0", schema } }, list)).toBe(false);
+
+    const bad = response({ json: { text: "Sure, here you go" } });
+    const outcome = evaluateHttpCheck({ json: { path: "text", schema } }, bad);
+    expect(outcome.ok ? "" : outcome.message).toMatch(/text that is not valid JSON/);
+  });
+});

@@ -25,6 +25,7 @@ Commands:
   coverage               operations x checks: covered, verified, or why not
 
 Options: --latency-ms N (0 turns the latency check off), --max-invalid N,
+         --profiles A,B (two environment profiles: checks that B cannot reach what A made),
          --prune (generate: remove stale untouched cases), --dry-run, --json
 Then:    portolan qa verify --suite api --env NAME --as PROFILE
 `;
@@ -47,9 +48,17 @@ export async function runQaApi(
 
   const latency = numberFlag(args, "latency-ms");
   const maxInvalid = numberFlag(args, "max-invalid");
+  const profilesFlag = stringFlag(args, "profiles");
+  const profiles = profilesFlag?.split(",").map((name) => name.trim());
+  if (profiles !== undefined && (profiles.length !== 2 || profiles.some((name) => name === ""))) {
+    err("--profiles takes two profile names: --profiles admin,other");
+    return 2;
+  }
+
   const options = {
     ...(latency !== undefined ? { latencyMs: latency } : {}),
     ...(maxInvalid !== undefined ? { maxInvalid } : {}),
+    ...(profiles !== undefined ? { profiles: [profiles[0], profiles[1]] as [string, string] } : {}),
   };
 
   switch (sub) {

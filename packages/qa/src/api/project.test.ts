@@ -73,7 +73,7 @@ describe("qa api", () => {
     expect(plan.writes).toBeGreaterThan(0);
     expect(plan.without_cleanup).toContain("api/createitem/happy");
     expect(plan.uncovered.map((item) => item.operation)).toEqual(
-      expect.arrayContaining(["getItem", "createToken"]),
+      expect.arrayContaining(["createItem", "createToken"]),
     );
     expect(service?.list()).toHaveLength(0);
   });
@@ -120,8 +120,13 @@ describe("qa api", () => {
       invalid: { state: "n/a" },
     });
     expect(coverage.rows.find((row) => row.operation === "getItem")?.checks.happy).toMatchObject({
+      state: "covered",
+    });
+    expect(
+      coverage.rows.find((row) => row.operation === "createToken")?.checks.happy,
+    ).toMatchObject({
       state: "uncovered",
-      reason: expect.stringContaining("needs an existing resource"),
+      reason: expect.stringContaining("password"),
     });
     expect(coverage.summary.covered).toBeGreaterThan(8);
   }, 60_000);

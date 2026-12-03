@@ -135,6 +135,25 @@ export async function runHttpCase(
           detail: { path: raw.request.path, status: response.status },
         });
       } catch (error) {
+        // A cleanup step for something that was never created has nothing to clean.
+        if (
+          phase === "teardown" &&
+          error instanceof QaError &&
+          error.code === "invalid_request" &&
+          error.message.startsWith("no value named")
+        ) {
+          events.push({
+            at: now().toISOString(),
+            phase,
+            index,
+            kind: `http:${raw.request.method}`,
+            ok: true,
+            ms: now().getTime() - stepStarted,
+            detail: { path: raw.request.path, skipped: "nothing to clean up" },
+          });
+          continue;
+        }
+
         const typed = toFailure(error, index);
         events.push({
           at: now().toISOString(),
@@ -346,10 +365,29 @@ async function executeRequest(context: RequestContext): Promise<HttpResult> {
     },
   });
 
-  for (const check of step.expect ?? []) {
-    const outcome = evaluateHttpCheck(resolveCheck(check, state), response);
+  // A failed check must not leave what the step created without a name: save what
+  // can be saved first, so teardown can still remove it.
+  const failure = firstFailure(context, response, path, method);
+  if (failure !== undefined) {
+    saveValues(step, response, state, secrets, context.index, { lenient: true });
+    throw failure;
+  }
+
+  saveValues(step, response, state, secrets, context.index, { lenient: false });
+  return response;
+}
+
+/** The first check that fails on a response, or the 2xx rule when the step names no status. */
+function firstFailure(
+  context: RequestContext,
+  response: HttpResult,
+  path: string,
+  method: string,
+): Failure | undefined {
+  for (const check of context.step.expect ?? []) {
+    const outcome = evaluateHttpCheck(resolveCheck(check, context.state), response);
     if (!outcome.ok) {
-      throw new Failure(
+      return new Failure(
         "assertion_failed",
         outcome.message,
         context.index,
@@ -360,7 +398,7 @@ async function executeRequest(context: RequestContext): Promise<HttpResult> {
   }
 
   if (context.requireSuccess && (response.status < 200 || response.status >= 300)) {
-    throw new Failure(
+    return new Failure(
       "assertion_failed",
       `${method} ${path} returned ${response.status}; a request with no status check must return 2xx`,
       context.index,
@@ -369,8 +407,7 @@ async function executeRequest(context: RequestContext): Promise<HttpResult> {
     );
   }
 
-  saveValues(step, response, state, secrets, context.index);
-  return response;
+  return undefined;
 }
 
 /**
@@ -434,6 +471,7 @@ function saveValues(
   state: TemplateState,
   secrets: Set<string>,
   index: number,
+  options: { lenient: boolean },
 ): void {
   const redact = state.context.redact.map((token) => token.toLowerCase());
 
@@ -451,6 +489,8 @@ function saveValues(
       value = looked.found ? looked.value : undefined;
     }
 
+    // After a failed check there may be nothing to save; the check failure is the news.
+    if (!found && options.lenient) continue;
     if (!found) {
       throw new Failure(
         "assertion_failed",

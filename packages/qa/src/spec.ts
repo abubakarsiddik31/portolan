@@ -96,6 +96,12 @@ export const RequestSchema = z
 
 const JSON_TYPES = ["string", "number", "integer", "boolean", "object", "array", "null"] as const;
 
+const ElementMatchSchema = z.object({
+  /** Where in each element to look; `$` is the element itself. */
+  path: z.string().min(1),
+  equals: z.unknown(),
+});
+
 const JsonCheckSchema = z
   .object({
     /** `$` is the whole body; otherwise a dot path such as `items.0.id`. */
@@ -106,6 +112,10 @@ const JsonCheckSchema = z
     type: z.enum(JSON_TYPES).optional(),
     /** The value conforms to this JSON Schema. A string value is parsed as JSON first. */
     schema: z.record(z.string(), z.unknown()).optional(),
+    /** The value is an array and some element has `path` equal to `equals`. */
+    any: ElementMatchSchema.optional(),
+    /** The value is an array and no element has `path` equal to `equals`. */
+    none: ElementMatchSchema.optional(),
   })
   .refine(
     (value) =>
@@ -113,8 +123,10 @@ const JsonCheckSchema = z
       value.exists !== undefined ||
       value.matches !== undefined ||
       value.type !== undefined ||
-      value.schema !== undefined,
-    { message: "a json check needs equals, exists, matches, type or schema" },
+      value.schema !== undefined ||
+      value.any !== undefined ||
+      value.none !== undefined,
+    { message: "a json check needs equals, exists, matches, type, schema, any or none" },
   );
 
 /** Checks on a streamed response: its events, their order, timing, and the text they add up to. */

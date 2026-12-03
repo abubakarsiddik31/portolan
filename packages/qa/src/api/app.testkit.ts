@@ -3,6 +3,8 @@ import type { AddressInfo } from "node:net";
 
 /** The bearer token the fixture app accepts. */
 export const TEST_TOKEN = "tok-live-7f3a9c";
+/** A second account's token: what it creates belongs to it alone. */
+export const OTHER_TOKEN = "tok-live-b81e44";
 
 export type FixtureApp = {
   baseUrl: string;
@@ -36,12 +38,21 @@ export async function startFixtureApp(
     streamBug?: "no-terminal" | "error-event" | "stall" | "wrong-order" | "cut" | "bad-json";
     /** Every 4th /chat/structured answer is not what the schema says. */
     flaky?: boolean;
+    /** Any account can read, change and delete any item. */
+    noOwnerCheck?: boolean;
+    /** POST /items makes a new item even when the Idempotency-Key repeats. */
+    ignoreIdempotencyKey?: boolean;
+    /** The list keeps showing an item after it is deleted. */
+    staleList?: boolean;
   } = {},
 ): Promise<FixtureApp> {
   const items = new Map<string, { id: string; name: string }>();
   const requests: FixtureApp["requests"] = [];
   let next = 1;
   let structuredCalls = 0;
+  const owners = new Map<string, string>();
+  const byKey = new Map<string, { id: string; name: string }>();
+  const deleted: Array<{ id: string; name: string }> = [];
 
   const server: Server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -65,8 +76,9 @@ export async function startFixtureApp(
   ): true | undefined => {
     const url = new URL(request.url ?? "/", "http://fixture");
     const method = request.method ?? "GET";
-    const authorized =
-      options.ignoreAuth === true || request.headers.authorization === `Bearer ${TEST_TOKEN}`;
+    const token = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1];
+    const authorized = options.ignoreAuth === true || token === TEST_TOKEN || token === OTHER_TOKEN;
+    const caller = token ?? "anonymous";
     const send = (
       status: number,
       payload?: unknown,
@@ -132,7 +144,8 @@ export async function startFixtureApp(
     if (method === "GET" && url.pathname === "/me") return send(200, { id: "u1", name: "Admin" });
 
     if (method === "GET" && url.pathname === "/items") {
-      return send(200, { items: [...items.values()] });
+      const mine = [...items.values()].filter((item) => owners.get(item.id) === caller);
+      return send(200, { items: options.staleList === true ? [...mine, ...deleted] : mine });
     }
 
     if (method === "POST" && url.pathname === "/items") {
@@ -148,21 +161,38 @@ export async function startFixtureApp(
       ) {
         return send(400, { error: "name is required" });
       }
+      const key = request.headers["idempotency-key"];
+      const replay = typeof key === "string" ? byKey.get(`${caller}:${key}`) : undefined;
+      if (replay !== undefined && options.ignoreIdempotencyKey !== true) {
+        return send(201, replay, { location: `/items/${replay.id}` });
+      }
+
       const item = { id: `i${next++}`, name: parsed.name };
       items.set(item.id, item);
+      owners.set(item.id, caller);
+      if (typeof key === "string") byKey.set(`${caller}:${key}`, item);
       return send(201, item, { location: `/items/${item.id}` });
     }
 
     const match = /^\/items\/([^/]+)$/.exec(url.pathname);
     if (match?.[1] !== undefined) {
       const id = match[1];
-      const item = items.get(id);
+      const found = items.get(id);
+      // Someone else's item looks like it does not exist.
+      const item =
+        found !== undefined && (options.noOwnerCheck === true || owners.get(id) === caller)
+          ? found
+          : undefined;
       if (method === "GET")
         return item === undefined ? send(404, { error: "not found" }) : send(200, item);
       if (method === "PUT") {
         if (item === undefined) return send(404, { error: "not found" });
         const parsed = parseObject(body);
-        if (typeof parsed.name !== "string" || parsed.name.length === 0) {
+        if (
+          typeof parsed.name !== "string" ||
+          parsed.name.length === 0 ||
+          parsed.name.length > 50
+        ) {
           return send(400, { error: "name is required" });
         }
         item.name = parsed.name;
@@ -171,6 +201,7 @@ export async function startFixtureApp(
       if (method === "DELETE") {
         if (item === undefined) return send(404, { error: "not found" });
         if (options.deleteLeaks !== true) items.delete(id);
+        deleted.push({ ...item });
         return send(204);
       }
     }
@@ -261,6 +292,11 @@ paths:
                       $ref: "#/components/schemas/Item"
     post:
       operationId: createItem
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string }
       requestBody:
         required: true
         content:

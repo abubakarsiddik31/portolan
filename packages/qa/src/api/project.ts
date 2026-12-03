@@ -9,11 +9,10 @@ import {
   CHECK_CLASSES,
   DEFAULT_LATENCY_MS,
   DEFAULT_MAX_INVALID,
-  type Derived,
-  deriveCases,
   type Uncovered,
 } from "./derive.js";
 import { type ApiOperation, type ApiSpec, loadOpenApi } from "./openapi.js";
+import { deriveSuite, type Suite } from "./suite.js";
 
 /**
  * What `qa api` remembers between runs: which spec it reads, and what it generated
@@ -29,6 +28,8 @@ export type ApiState = {
   operations: Record<string, string>;
   /** Case id -> hash of the content we generated, to tell a hand edit from a spec change. */
   cases: Record<string, { operation: string; sha: string }>;
+  /** What generate was last given, so sync and coverage derive the same suite. */
+  options?: ApiOptions;
 };
 
 export function apiStatePath(config: QaConfig): string {
@@ -115,6 +116,7 @@ export async function apiInit(
     specSha: spec.sha,
     operations: previous?.spec === stored ? previous.operations : {},
     cases: previous?.spec === stored ? previous.cases : {},
+    ...(previous?.options !== undefined ? { options: previous.options } : {}),
   });
 
   return {
@@ -163,13 +165,18 @@ export type ApiPlan = {
 export type ApiOptions = {
   latencyMs?: number;
   maxInvalid?: number;
+  /** Two environment profiles for the authorization checks: B must not reach what A made. */
+  profiles?: [string, string];
 };
 
-function derive(config: QaConfig, state: ApiState, spec: ApiSpec, options: ApiOptions): Derived {
-  return deriveCases(spec, {
+/** What the command was given, over what generate last used, over the spec's own hints. */
+function derive(state: ApiState, spec: ApiSpec, given: ApiOptions): Suite {
+  const options = { ...state.options, ...given };
+  return deriveSuite(spec, {
     file: state.spec,
     latencyMs: options.latencyMs ?? spec.hints.latency_ms ?? DEFAULT_LATENCY_MS,
     maxInvalid: options.maxInvalid ?? DEFAULT_MAX_INVALID,
+    ...(options.profiles !== undefined ? { profiles: options.profiles } : {}),
   });
 }
 
@@ -177,7 +184,7 @@ function derive(config: QaConfig, state: ApiState, spec: ApiSpec, options: ApiOp
 export function apiPlan(config: QaConfig, options: ApiOptions = {}): ApiPlan {
   const state = requireState(config);
   const spec = loadSpec(config, state);
-  const derived = derive(config, state, spec, options);
+  const derived = derive(state, spec, options);
 
   const byCheck: Record<string, number> = {};
   for (const item of derived.cases) {
@@ -228,7 +235,7 @@ export function apiGenerate(
 ): ApiGenerateReport {
   const state = requireState(config);
   const spec = loadSpec(config, state);
-  const derived = derive(config, state, spec, options);
+  const derived = derive(state, spec, options);
 
   const known = state.operations;
   const operations = {
@@ -318,6 +325,12 @@ export function apiGenerate(
       specSha: spec.sha,
       operations: nextOperations,
       cases: nextCases,
+      options: {
+        ...state.options,
+        ...(options.latencyMs !== undefined ? { latencyMs: options.latencyMs } : {}),
+        ...(options.maxInvalid !== undefined ? { maxInvalid: options.maxInvalid } : {}),
+        ...(options.profiles !== undefined ? { profiles: options.profiles } : {}),
+      },
     });
     ensureSuite(config);
     service.sync();
@@ -400,8 +413,16 @@ export function apiCoverage(
 ): ApiCoverage {
   const state = requireState(config);
   const spec = loadSpec(config, state);
-  const derived = derive(config, state, spec, options);
+  const derived = derive(state, spec, options);
   const rows = service.list({ tag: "api" });
+
+  const inChain = new Set(
+    derived.chains.flatMap((chain) =>
+      [chain.create, chain.get, chain.update, chain.remove, chain.list]
+        .filter((op): op is ApiOperation => op !== undefined)
+        .map((op) => op.id),
+    ),
+  );
 
   const rowsFor = (op: ApiOperation, check: string) =>
     rows.filter((row) => row.tags.includes(`op:${op.id}`) && row.tags.includes(`api:${check}`));
@@ -410,7 +431,11 @@ export function apiCoverage(
     const checks: Record<string, CoverageCell> = {};
 
     for (const check of CHECK_CLASSES) {
-      const found = rowsFor(op, check);
+      // A resource's lifecycle is its happy path: it reads, changes and deletes it for real.
+      const found =
+        check === "happy"
+          ? [...rowsFor(op, "happy"), ...rowsFor(op, "lifecycle")]
+          : rowsFor(op, check);
       if (found.length > 0) {
         checks[check] = {
           state: "covered",
@@ -426,7 +451,7 @@ export function apiCoverage(
       checks[check] =
         reason !== undefined
           ? { state: "uncovered", reason }
-          : applicable(op, check)
+          : applicable(op, check, inChain)
             ? { state: "uncovered", reason: "no case yet: run qa api generate" }
             : { state: "n/a" };
     }
@@ -466,7 +491,10 @@ export function apiCoverage(
   };
 }
 
-function applicable(op: ApiOperation, check: string): boolean {
+function applicable(op: ApiOperation, check: string, inChain: Set<string>): boolean {
+  if (check === "lifecycle" || check === "idempotency" || check === "authz") {
+    return inChain.has(op.id);
+  }
   if (check === "happy") return op.streaming === undefined;
   if (check === "auth") return op.secured;
   if (check === "stream") return op.streaming !== undefined || op.hints.stream !== undefined;

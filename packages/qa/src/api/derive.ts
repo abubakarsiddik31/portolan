@@ -9,7 +9,16 @@ import { generateValid, mutations, UNIQ } from "./data.js";
 import type { ApiOperation, ApiParam, ApiResponse, ApiSpec, JsonSchema } from "./openapi.js";
 
 /** The kinds of check the default suite makes, named after what they catch. */
-export const CHECK_CLASSES = ["happy", "invalid", "auth", "stream", "structured"] as const;
+export const CHECK_CLASSES = [
+  "happy",
+  "invalid",
+  "auth",
+  "stream",
+  "structured",
+  "lifecycle",
+  "idempotency",
+  "authz",
+] as const;
 export type CheckClass = (typeof CHECK_CLASSES)[number];
 
 export type Uncovered = {
@@ -32,12 +41,17 @@ export type DeriveOptions = {
   latencyMs: number;
   /** Invalid-input cases per operation. */
   maxInvalid: number;
+  /**
+   * Two environment profiles, A then B, for the authorization checks: B must not
+   * reach what A created. Absent, those checks are listed as uncovered.
+   */
+  profiles?: [string, string];
 };
 
 export const DEFAULT_LATENCY_MS = 5000;
 export const DEFAULT_MAX_INVALID = 8;
 
-type Parts = {
+export type Parts = {
   path: string;
   query: Record<string, unknown>;
   headers: Record<string, string>;
@@ -45,7 +59,7 @@ type Parts = {
   form?: Record<string, string>;
 };
 
-type Built = { ok: true; parts: Parts } | { ok: false; reason: string };
+export type Built = { ok: true; parts: Parts } | { ok: false; reason: string };
 
 /**
  * The default QA checklist for every operation in the spec, as draft cases.
@@ -425,7 +439,7 @@ function happyChecks(op: ApiOperation, options: DeriveOptions): HttpCheck[] {
   return checks;
 }
 
-function statusOf(success: ApiResponse[]): number | number[] | string {
+export function statusOf(success: ApiResponse[]): number | number[] | string {
   const codes = success
     .filter((response) => /^\d{3}$/.test(response.status))
     .map((r) => Number(r.status));
@@ -440,7 +454,7 @@ function statusOf(success: ApiResponse[]): number | number[] | string {
  * With `seededOnly`, a path parameter must have a value the spec or a hint gives,
  * because inventing an id would test a 404, not the operation.
  */
-function buildParts(op: ApiOperation, options: { seededOnly: boolean }): Built {
+export function buildParts(op: ApiOperation, options: { seededOnly: boolean }): Built {
   const mutating = mutates(op);
   const hints = op.hints.request ?? {};
   let path = op.path;
@@ -534,11 +548,11 @@ function withParam(parts: Parts, param: ApiParam, value: unknown): Parts {
     : { ...parts, headers: { ...parts.headers, [param.name]: String(value) } };
 }
 
-function mutates(op: ApiOperation): boolean {
+export function mutates(op: ApiOperation): boolean {
   return requestMutates({ method: op.method, safe: op.hints.safe === true });
 }
 
-function requestOf(
+export function requestOf(
   op: ApiOperation,
   parts: Parts,
   extra: { stream?: "sse" | "ndjson" } = {},
@@ -568,7 +582,7 @@ function scalarOrList(value: unknown): string | number | boolean | (string | num
   return Array.isArray(value) ? value.map(scalar) : scalar(value);
 }
 
-type CaseInput = {
+export type CaseInput = {
   check: CheckClass;
   suffix: string;
   title: string;
@@ -578,7 +592,7 @@ type CaseInput = {
   notes?: string | undefined;
 };
 
-function makeCase(op: ApiOperation, options: DeriveOptions, input: CaseInput): QaCase {
+export function makeCase(op: ApiOperation, options: DeriveOptions, input: CaseInput): QaCase {
   const mutating = mutates(op);
 
   return {
@@ -602,7 +616,7 @@ function makeCase(op: ApiOperation, options: DeriveOptions, input: CaseInput): Q
   };
 }
 
-function label(op: ApiOperation): string {
+export function label(op: ApiOperation): string {
   return `${op.method} ${op.path}`;
 }
 

@@ -133,6 +133,8 @@ function jsonCheck(
     matches?: string | undefined;
     type?: string | undefined;
     schema?: Record<string, unknown> | undefined;
+    any?: { path: string; equals?: unknown } | undefined;
+    none?: { path: string; equals?: unknown } | undefined;
   },
   response: HttpResult,
 ): CheckOutcome {
@@ -160,7 +162,9 @@ function jsonCheck(
     Object.hasOwn(check, "equals") ||
     check.matches !== undefined ||
     check.type !== undefined ||
-    check.schema !== undefined;
+    check.schema !== undefined ||
+    check.any !== undefined ||
+    check.none !== undefined;
   if (!found.found) {
     return needsValue
       ? { ok: false, message: `${check.path} is missing`, expected: check }
@@ -193,6 +197,42 @@ function jsonCheck(
         message: `${check.path} ${show(value)} did not match ${check.matches}`,
         expected: check.matches,
         actual: value,
+      };
+    }
+  }
+
+  for (const [mode, match] of [
+    ["any", check.any],
+    ["none", check.none],
+  ] as const) {
+    if (match === undefined) continue;
+    if (!Array.isArray(found.value)) {
+      return {
+        ok: false,
+        message: `${check.path} is ${jsonType(found.value)}, expected an array to look through`,
+        expected: "array",
+        actual: jsonType(found.value),
+      };
+    }
+    const hits = found.value.filter((element) => {
+      const inner = getPath(element, match.path);
+      return inner.found && deepEqual(inner.value, match.equals);
+    }).length;
+
+    if (mode === "any" && hits === 0) {
+      return {
+        ok: false,
+        message: `no element of ${check.path} has ${match.path} equal to ${show(match.equals)} (${found.value.length} elements)`,
+        expected: { path: match.path, equals: match.equals },
+        actual: { elements: found.value.length },
+      };
+    }
+    if (mode === "none" && hits > 0) {
+      return {
+        ok: false,
+        message: `${hits} element(s) of ${check.path} still have ${match.path} equal to ${show(match.equals)}`,
+        expected: `no element with ${match.path} = ${show(match.equals)}`,
+        actual: { matches: hits },
       };
     }
   }

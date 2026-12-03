@@ -197,3 +197,38 @@ describe("qa api", () => {
     expect(readApiState(config)?.operations).toEqual({});
   });
 });
+
+describe("qa api init, hardened", () => {
+  it("confine refuses a spec outside the project; a metadata address is refused", async () => {
+    const { config } = project();
+    await expect(
+      apiInit(config, { spec: join(root, "..", "elsewhere.yaml"), confine: true }),
+    ).rejects.toThrow(/inside the project/);
+    await expect(
+      apiInit(config, { spec: "http://169.254.169.254/latest/meta-data/" }),
+    ).rejects.toThrow(/metadata/);
+  });
+
+  it("a failed URL import leaves the spec the cases came from alone, and keeps what was generated", async () => {
+    const { config, service } = project();
+    await apiInit(config, { spec: "openapi.yaml" });
+    apiGenerate(config, service);
+    const before = readApiState(config);
+
+    const fetchImpl = (async () =>
+      new Response("not: [valid", { status: 200 })) as unknown as typeof fetch;
+    await expect(
+      apiInit(config, { spec: "https://example.test/x.yaml", fetchImpl }),
+    ).rejects.toThrow();
+    expect(readApiState(config)).toEqual(before);
+
+    // Switching the spec to a good URL copy keeps the memory of generated cases.
+    const good = (async () =>
+      new Response(FIXTURE_OPENAPI, { status: 200 })) as unknown as typeof fetch;
+    await apiInit(config, { spec: "https://example.test/openapi.yaml", fetchImpl: good });
+    const after = readApiState(config);
+    expect(after?.spec).toBe(".portolan/qa/openapi.yaml");
+    expect(Object.keys(after?.cases ?? {})).toEqual(Object.keys(before?.cases ?? {}));
+    expect(apiGenerate(config, service).written).toEqual([]);
+  });
+});

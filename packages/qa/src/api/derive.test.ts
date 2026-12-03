@@ -278,6 +278,7 @@ describe("LLM endpoints: streaming and structured output", () => {
           baseUrl: app.baseUrl,
           origin: app.baseUrl,
           writes: false,
+          safeRequests: ["POST /chat/*"],
           auth: { type: "bearer", env: "QA_ADMIN_TOKEN" },
         },
       })
@@ -314,5 +315,21 @@ describe("LLM endpoints: streaming and structured output", () => {
     } finally {
       await flaky.close();
     }
+  });
+});
+
+describe("ids that cannot be written", () => {
+  it("an operationId that makes a bad id, or two that collide, is reported as uncovered", async () => {
+    const { deriveSuite } = await import("./suite.js");
+    const text = FIXTURE_OPENAPI.replace("operationId: getMe", "operationId: Get-Me").replace(
+      "operationId: listItems",
+      "operationId: get-me",
+    );
+    const out = deriveSuite(parseOpenApi(text, "openapi.yaml"), options);
+    const ids = out.cases.map((item) => item.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(
+      out.uncovered.some((item) => /also produced by another operation/.test(item.reason)),
+    ).toBe(true);
   });
 });

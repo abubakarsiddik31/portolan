@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 
 import { parse as parseYaml } from "yaml";
 
@@ -85,6 +85,9 @@ export type ApiSpec = {
 };
 
 const MAX_DEPTH = 24;
+/** Nodes one spec may expand to. A schema shared without a cycle can still blow up exponentially. */
+const MAX_NODES = 2_000_000;
+const REF_FILE = /\.(json|ya?ml)$/i;
 
 /** Read an OpenAPI 3.0 or 3.1 file, JSON or YAML, and flatten it into operations. */
 export function loadOpenApi(file: string): ApiSpec {
@@ -173,7 +176,9 @@ function readDocument(text: string, file: string): Record<string, unknown> {
   } catch (error) {
     throw new QaError(
       "spec_error",
-      `${file} is not valid JSON or YAML: ${(error as Error).message}`,
+      // The first line only: the rest of a parse error quotes the file, and a file that is
+      // not a spec may be one that holds secrets.
+      `${file} is not valid JSON or YAML: ${(error as Error).message.split("\n")[0] ?? ""}`,
     );
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -380,12 +385,16 @@ function synthesizeId(method: string, path: string): string {
  */
 class Resolver {
   private readonly documents = new Map<string, Record<string, unknown>>();
+  private nodes = 0;
+  /** A `$ref` may read files in the spec's own folder and below, nothing else. */
+  private readonly fence: string;
 
   constructor(
     private readonly root: Record<string, unknown>,
     private readonly file: string,
   ) {
     this.documents.set(file, root);
+    this.fence = dirname(file);
   }
 
   /** Resolve a value that may be a `$ref`, one level. */
@@ -402,6 +411,13 @@ class Resolver {
   /** Resolve every `$ref` below `value`. */
   expand(value: unknown, base: string = this.file, stack: string[] = []): unknown {
     if (stack.length > MAX_DEPTH) return {};
+    this.nodes += 1;
+    if (this.nodes > MAX_NODES) {
+      throw new QaError(
+        "spec_error",
+        "the spec is too large to expand: schemas are shared so widely that they multiply out",
+      );
+    }
 
     if (Array.isArray(value)) return value.map((item) => this.expand(item, base, stack));
     if (value === null || typeof value !== "object") return value;
@@ -429,6 +445,13 @@ class Resolver {
         throw new QaError("spec_error", `$ref "${ref}" points at a URL; use a local file`);
       }
       file = isAbsolute(filePart) ? filePart : resolve(dirname(base), filePart);
+      const inside = relative(this.fence, file);
+      if (inside.startsWith("..") || isAbsolute(inside) || !REF_FILE.test(file)) {
+        throw new QaError(
+          "spec_error",
+          `$ref "${ref}" leaves the spec's folder or is not a JSON or YAML file; keep referenced files beside the spec`,
+        );
+      }
     }
 
     let document = this.documents.get(file);

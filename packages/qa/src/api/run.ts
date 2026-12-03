@@ -11,6 +11,7 @@ import {
   type HttpStep,
   isHttpCheck,
   isHttpStep,
+  isMutating,
   type QaCase,
   type QaStep,
   requestMutates,
@@ -96,6 +97,14 @@ export async function runHttpCase(
   let last: HttpResult | undefined;
   let failure: Failure | undefined;
 
+  // A teardown step may skip only for a value some earlier step promised to save; a
+  // typo in `${save.x}` must fail, not leave data behind unnoticed.
+  const declared = new Set(
+    [...spec.setup, ...spec.steps].flatMap((step) =>
+      isHttpStep(step) ? Object.keys(step.save ?? {}) : [],
+    ),
+  );
+
   const run = async (
     phase: "setup" | "step" | "teardown",
     steps: QaStep[],
@@ -140,7 +149,8 @@ export async function runHttpCase(
           phase === "teardown" &&
           error instanceof QaError &&
           error.code === "invalid_request" &&
-          error.message.startsWith("no value named")
+          typeof error.details?.missing === "string" &&
+          declared.has(error.details.missing)
         ) {
           events.push({
             at: now().toISOString(),
@@ -183,7 +193,14 @@ export async function runHttpCase(
   if (failure === undefined && last !== undefined) {
     for (const [offset, check] of spec.expect.entries()) {
       if (!isHttpCheck(check)) continue;
-      const outcome = evaluateHttpCheck(resolveCheck(check as HttpCheck, state), last);
+      let outcome: ReturnType<typeof evaluateHttpCheck>;
+      try {
+        outcome = evaluateHttpCheck(resolveCheck(check as HttpCheck, state), last);
+      } catch (error) {
+        // A bad placeholder in a check fails this case; teardown and the rest of the run go on.
+        failure = toFailure(error, spec.steps.length + offset);
+        break;
+      }
       events.push({
         at: now().toISOString(),
         phase: "check",
@@ -301,6 +318,21 @@ async function executeRequest(context: RequestContext): Promise<HttpResult> {
   >;
   const url = buildUrl(input, path, query);
 
+  // `safe: true` says a POST only reads. On a read-only environment that claim is the
+  // operator's to make, not the case author's.
+  if (
+    isMutating(method) &&
+    request.safe === true &&
+    input.environment !== undefined &&
+    !input.environment.writes &&
+    !vouchedSafe(input.environment.safeRequests, method, path)
+  ) {
+    throw new QaError(
+      "precondition_failed",
+      `environment "${input.environment.name}" is read-only and ${method} ${path} is only declared safe by the case; list "${method} ${path}" under safeRequests for the environment in .portolan/config.json if it only reads`,
+    );
+  }
+
   const headers: Record<string, string> = {
     accept: "application/json, */*;q=0.5",
     ...credentialHeaders(request.auth, input, secrets),
@@ -367,7 +399,12 @@ async function executeRequest(context: RequestContext): Promise<HttpResult> {
 
   // A failed check must not leave what the step created without a name: save what
   // can be saved first, so teardown can still remove it.
-  const failure = firstFailure(context, response, path, method);
+  let failure: Failure | undefined;
+  try {
+    failure = firstFailure(context, response, path, method);
+  } catch (error) {
+    failure = toFailure(error, context.index);
+  }
   if (failure !== undefined) {
     saveValues(step, response, state, secrets, context.index, { lenient: true });
     throw failure;
@@ -526,6 +563,13 @@ function hasStatusCheck(
   );
 }
 
+function vouchedSafe(list: string[] | undefined, method: string, path: string): boolean {
+  const request = `${method} ${path}`;
+  return (list ?? []).some((entry) =>
+    entry.endsWith("*") ? request.startsWith(entry.slice(0, -1)) : entry === request,
+  );
+}
+
 function credentialHeaders(
   auth: string | undefined,
   input: RunInput,
@@ -536,7 +580,10 @@ function credentialHeaders(
   const env = input.env ?? process.env;
 
   if (auth !== undefined) {
-    const found = environment?.profileAuth?.[auth];
+    const found =
+      environment?.profileAuth !== undefined && Object.hasOwn(environment.profileAuth, auth)
+        ? environment.profileAuth[auth]
+        : undefined;
     if (found === undefined) {
       throw new QaError(
         "auth_missing",

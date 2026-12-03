@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import type { QaConfig } from "../config.js";
@@ -89,7 +89,7 @@ export type ApiInitResult = {
  */
 export async function apiInit(
   config: QaConfig,
-  input: { spec: string; fetchImpl?: typeof fetch },
+  input: { spec: string; fetchImpl?: typeof fetch; confine?: boolean },
 ): Promise<ApiInitResult> {
   let specPath: string;
 
@@ -97,10 +97,27 @@ export async function apiInit(
     const text = await download(input.spec, input.fetchImpl ?? fetch);
     const extension = text.trimStart().startsWith("{") ? "json" : "yaml";
     specPath = join(dirname(config.cases), `openapi.${extension}`);
+    // Parse the copy before it replaces the spec the cases were generated from.
+    const staged = join(dirname(config.cases), `.openapi-incoming.${extension}`);
     mkdirSync(dirname(specPath), { recursive: true });
-    writeFileSync(specPath, text.endsWith("\n") ? text : `${text}\n`, "utf8");
+    writeFileSync(staged, text.endsWith("\n") ? text : `${text}\n`, "utf8");
+    try {
+      loadOpenApi(staged);
+      renameSync(staged, specPath);
+    } finally {
+      rmSync(staged, { force: true });
+    }
   } else {
     specPath = isAbsolute(input.spec) ? input.spec : resolve(config.root, input.spec);
+    if (input.confine === true) {
+      const inside = relative(config.root, specPath);
+      if (inside.startsWith("..") || isAbsolute(inside)) {
+        throw new QaError(
+          "invalid_request",
+          "the spec file must be inside the project; an operator can import one from outside with the CLI",
+        );
+      }
+    }
     if (!existsSync(specPath)) {
       throw new QaError("not_found", `the OpenAPI file ${input.spec} does not exist`);
     }
@@ -114,8 +131,10 @@ export async function apiInit(
     version: 1,
     spec: stored,
     specSha: spec.sha,
-    operations: previous?.spec === stored ? previous.operations : {},
-    cases: previous?.spec === stored ? previous.cases : {},
+    // Operation and case ids are the stable keys, so what was generated is remembered
+    // even when the spec moves or is re-fetched in another format.
+    operations: previous?.operations ?? {},
+    cases: previous?.cases ?? {},
     ...(previous?.options !== undefined ? { options: previous.options } : {}),
   });
 
@@ -130,11 +149,27 @@ export async function apiInit(
   };
 }
 
+/** Link-local addresses, where cloud instances serve their credentials. */
+function isMetadataHost(url: string): boolean {
+  const host = new URL(url).hostname.toLowerCase();
+  return (
+    host.startsWith("169.254.") ||
+    host === "metadata.google.internal" ||
+    host.startsWith("[fe80:") ||
+    host.startsWith("[fd00:ec2")
+  );
+}
+
 async function download(url: string, fetchImpl: typeof fetch): Promise<string> {
   let response: Response;
   try {
+    if (isMetadataHost(url)) {
+      throw new QaError("invalid_request", `${url} is a cloud metadata address, not an API spec`);
+    }
     response = await fetchImpl(url, {
       headers: { accept: "application/json, application/yaml, text/yaml, */*;q=0.5" },
+      // A redirect could lead to an address that was refused above.
+      redirect: "error",
       signal: AbortSignal.timeout(15_000),
     });
   } catch (error) {

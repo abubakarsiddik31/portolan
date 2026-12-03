@@ -84,7 +84,7 @@ function lookupSaved(path: string, state: TemplateState): unknown {
     throw new QaError(
       "invalid_request",
       `no value named "${name ?? path}" was saved by an earlier step`,
-      { known: [...state.saved.keys()] },
+      { known: [...state.saved.keys()], missing: name },
     );
   }
 

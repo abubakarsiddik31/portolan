@@ -169,6 +169,16 @@ describe("evaluateStreamCheck", () => {
     expect(message(run({ gap_ms: 5 }, good))).toMatch(/stalled/);
   });
 
+  it("a slow first event is time to first byte, not a stall between events", () => {
+    const slowStart = response([
+      { name: "delta", data: "a", at: 2000 },
+      { name: "delta", data: "b", at: 2050 },
+      { name: "done", data: "[DONE]", at: 2100 },
+    ]);
+    expect(run({ gap_ms: 100 }, slowStart)).toEqual({ ok: true });
+    expect(message(run({ ttfb_ms: 100 }, slowStart))).toMatch(/first event took 2000ms/);
+  });
+
   it("finds an error event by name or by an error key, and can name events from JSON", () => {
     const byName = response([{ name: "error", data: "boom" }]);
     expect(message(run({ no_error_event: true }, byName))).toMatch(

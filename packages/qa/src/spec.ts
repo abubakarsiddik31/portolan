@@ -41,6 +41,22 @@ const DoStepSchema = z.discriminatedUnion("do", [
   }),
 ]);
 
+/** A regex a check can compile: a bad one is a case error, not a crash mid-run. */
+const Pattern = z
+  .string()
+  .min(1)
+  .refine(
+    (value) => {
+      try {
+        new RegExp(value);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    { message: "matches is not a valid regular expression" },
+  );
+
 const Scalar = z.union([z.string(), z.number(), z.boolean()]);
 
 export const HTTP_METHODS = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -108,7 +124,7 @@ const JsonCheckSchema = z
     path: z.string().min(1),
     equals: z.unknown().optional(),
     exists: z.boolean().optional(),
-    matches: z.string().min(1).optional(),
+    matches: Pattern.optional(),
     type: z.enum(JSON_TYPES).optional(),
     /** The value conforms to this JSON Schema. A string value is parsed as JSON first. */
     schema: z.record(z.string(), z.unknown()).optional(),
@@ -157,7 +173,7 @@ export const StreamCheckSchema = z
         path: z.string().min(1),
         contains: z.string().optional(),
         equals: z.string().optional(),
-        matches: z.string().min(1).optional(),
+        matches: Pattern.optional(),
         min_length: z.number().int().min(0).optional(),
         /** Parse the assembled text as JSON and validate it against this schema. */
         json_schema: z.record(z.string(), z.unknown()).optional(),
@@ -173,7 +189,7 @@ const HeaderCheckSchema = z
     name: z.string().min(1),
     equals: z.string().optional(),
     exists: z.boolean().optional(),
-    matches: z.string().min(1).optional(),
+    matches: Pattern.optional(),
   })
   .refine(
     (value) =>

@@ -37,6 +37,12 @@ export type QaEnvironment = {
    * false: an environment is read-only until an operator says otherwise.
    */
   writes: boolean;
+  /**
+   * Requests an operator vouches only read, as `METHOD /path` (a trailing `*` matches a
+   * prefix). On a read-only environment a case may declare a POST `safe` (a search, a
+   * completion) only when it is listed here; the author's say-so is not enough.
+   */
+  safeRequests?: string[];
 };
 
 /** One resolved run target: an environment and the session it runs as. */
@@ -46,6 +52,8 @@ export type RunEnvironment = {
   baseUrl: string;
   origin: string;
   writes: boolean;
+  /** See `QaEnvironment.safeRequests`. */
+  safeRequests?: string[];
   /**
    * Playwright storage state for this profile. Never returned to a client.
    * Absent when the profile has only API credentials: a browser case cannot run.
@@ -63,7 +71,8 @@ export type EnvironmentSelection = {
 };
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const KEYS = new Set(["baseUrl", "loginUrl", "profiles", "writes", "auth"]);
+const KEYS = new Set(["baseUrl", "loginUrl", "profiles", "writes", "auth", "safeRequests"]);
+const SAFE_REQUEST = /^(POST|PUT|PATCH|DELETE) \/\S*$/;
 const ENV_VAR = /^QA_[A-Za-z0-9_]+$/;
 
 /**
@@ -122,6 +131,15 @@ export function parseEnvironments(raw: unknown, source = "config"): Record<strin
       throw new Error(`${at}.writes must be true or false`);
     }
 
+    const safeRequests = entry.safeRequests;
+    if (
+      safeRequests !== undefined &&
+      (!Array.isArray(safeRequests) ||
+        safeRequests.some((item) => typeof item !== "string" || !SAFE_REQUEST.test(item)))
+    ) {
+      throw new Error(`${at}.safeRequests must be a list like ["POST /v1/search"]`);
+    }
+
     result[name] = {
       name,
       baseUrl,
@@ -130,6 +148,7 @@ export function parseEnvironments(raw: unknown, source = "config"): Record<strin
       profiles,
       ...(auth !== undefined ? { auth } : {}),
       writes: entry.writes === true,
+      ...(safeRequests !== undefined ? { safeRequests: safeRequests as string[] } : {}),
     };
   }
 
@@ -307,6 +326,7 @@ export function resolveEnvironment(
     baseUrl: found.baseUrl,
     origin: found.origin,
     writes: found.writes,
+    ...(found.safeRequests !== undefined ? { safeRequests: found.safeRequests } : {}),
     ...(hasSession ? { storageState: session } : {}),
     ...(credentials !== undefined ? { auth: credentials } : {}),
     ...(found.auth !== undefined ? { profileAuth: found.auth } : {}),

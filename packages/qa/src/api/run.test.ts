@@ -492,3 +492,78 @@ describe("http cases", () => {
     expect(result).toMatchObject({ status: "fail", fail_code: "auth_missing" });
   });
 });
+
+describe("failures that must not abort a run or skip cleanup", () => {
+  it("a bad placeholder in a case-level check fails that case, and teardown still runs", async () => {
+    const spec = httpCase({
+      effect: "write",
+      steps: [
+        {
+          request: { method: "POST", path: "/items", body: { name: "n-${uniq}" } },
+          save: { id: "id" },
+        },
+      ],
+      expect: [{ json: { path: "name", equals: "${save.typo}" } }],
+      teardown: [{ request: { method: "DELETE", path: "/items/${save.id}" } }],
+    });
+    const result = await run(spec, { environment: environment() });
+    expect(result.status).toBe("fail");
+    expect(result.fail_reason).toMatch(/no value named "typo"/);
+    expect(app.items.size).toBe(0);
+  });
+
+  it("a check that cannot be evaluated does not lose the id the step created", async () => {
+    const spec = httpCase({
+      effect: "write",
+      steps: [
+        {
+          request: { method: "POST", path: "/items", body: { name: "n-${uniq}" } },
+          save: { id: "id" },
+          expect: [{ json: { path: "name", equals: "${save.typo}" } }],
+        },
+      ],
+      teardown: [{ request: { method: "DELETE", path: "/items/${save.id}" } }],
+    });
+    const result = await run(spec, { environment: environment() });
+    expect(result.status).toBe("fail");
+    expect(app.items.size).toBe(0);
+  });
+
+  it("a teardown that names a value no step saves fails, instead of passing and leaking", async () => {
+    const spec = httpCase({
+      effect: "write",
+      steps: [
+        {
+          request: { method: "POST", path: "/items", body: { name: "n-${uniq}" } },
+          save: { id: "id" },
+        },
+      ],
+      teardown: [{ request: { method: "DELETE", path: "/items/${save.idd}" } }],
+    });
+    const result = await run(spec, { environment: environment() });
+    expect(result.status).toBe("fail");
+    expect(result.fail_reason).toMatch(/idd/);
+  });
+
+  it("an unknown_outcome write is not sent again by --repeat", async () => {
+    const spec = httpCase({
+      effect: "write",
+      steps: [{ request: { method: "POST", path: "/hang", auth: "none" } }],
+    });
+    const result = await run(spec, { environment: environment(), timeoutMs: 150, repeat: 3 });
+    expect(result.fail_code).toBe("unknown_outcome");
+    expect(app.requests.filter((request) => request.url === "/hang")).toHaveLength(1);
+  });
+
+  it("a profile named like an Object.prototype member is missing credentials, not no credentials", async () => {
+    const spec = httpCase({
+      steps: [{ request: { method: "GET", path: "/me", auth: "constructor" } }],
+    });
+    const result = await run(spec, {
+      environment: environment({
+        profileAuth: { admin: { type: "bearer", env: "QA_ADMIN_TOKEN" } },
+      }),
+    });
+    expect(result.fail_code).toBe("auth_missing");
+  });
+});

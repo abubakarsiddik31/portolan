@@ -608,7 +608,7 @@ function invalidUpdates(context: Context): QaCase[] {
   return mutations(update.body.schema, base, { recurse: true, limit: options.maxInvalid }).map(
     (item) =>
       chainCase(context, {
-        suffix: `invalid/${update.id.toLowerCase()}/${slug(item.name)}`,
+        suffix: `invalid/${slug(update.id)}/${slug(item.name)}`,
         check: "invalid",
         title: `${update.method} ${update.path}: rejects invalid input (${item.reason})`,
         ops: [update],

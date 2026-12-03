@@ -58,6 +58,7 @@ async function runAgainst(app: FixtureApp, spec: QaCase, writes = false): Promis
     baseUrl: app.baseUrl,
     origin: app.baseUrl,
     writes,
+    safeRequests: ["POST /chat/*"],
     auth: { type: "bearer", env: "QA_ADMIN_TOKEN" },
   };
   const outcome = await runCases({
@@ -85,6 +86,14 @@ describe("streaming endpoints", () => {
     const result = await runAgainst(good, httpCase({}), false);
     expect(result.fail_reason).toBeUndefined();
     expect(result.status).toBe("pass");
+  });
+
+  it("a case cannot vouch for its own POST on a read-only environment: the operator lists it", async () => {
+    const step = { request: { ...streamStep.request, path: "/admin/purge" } };
+    const spec = httpCase({ steps: [step] });
+    const result = await runAgainst(good, spec, false);
+    expect(result.fail_code).toBe("precondition_failed");
+    expect(result.fail_reason).toMatch(/safeRequests/);
   });
 
   it("the same POST without safe: true is a write, and a read-only environment refuses it", async () => {
@@ -208,6 +217,7 @@ describe("streaming endpoints", () => {
           baseUrl: app.baseUrl,
           origin: app.baseUrl,
           writes: false,
+          safeRequests: ["POST /chat/*"],
           auth: { type: "bearer", env: "QA_ADMIN_TOKEN" },
         },
       });

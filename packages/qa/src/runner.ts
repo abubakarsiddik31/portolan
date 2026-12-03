@@ -174,7 +174,10 @@ export async function runCases(input: RunInput): Promise<RunOutcome> {
 
     const attempts: CaseResult[] = [];
     for (let attempt = 1; attempt <= repeat; attempt += 1) {
-      attempts.push(await runAttempt(spec, attempt, input, evidenceMode));
+      const result = await runAttempt(spec, attempt, input, evidenceMode);
+      attempts.push(result);
+      // A write whose outcome is unknown may have happened. Sending it again could do it twice.
+      if (result.fail_code === "unknown_outcome") break;
     }
 
     const first = attempts[0] ?? skip(spec, "no attempt ran");

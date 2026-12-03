@@ -613,6 +613,8 @@ export class QaService {
           ...(this.ledger !== undefined ? { ledger: this.ledger } : {}),
         });
         results.push(...outcome.results);
+        // A write whose outcome is unknown may have happened; another replay could do it twice.
+        if (outcome.results.some((item) => item.fail_code === "unknown_outcome")) break;
       }
 
       // A case marked expect_failure is promoted when it fails the same way on

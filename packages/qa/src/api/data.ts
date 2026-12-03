@@ -198,7 +198,15 @@ function generateString(schema: JsonSchema, index: number): string {
   const suffix = index > 0 ? `-${index}` : "";
 
   if (typeof schema.pattern === "string") {
-    const pattern = new RegExp(schema.pattern);
+    let pattern: RegExp;
+    try {
+      pattern = new RegExp(schema.pattern);
+    } catch {
+      // `(?i)` and other non-ECMAScript syntax: leave this operation to a hand-written case.
+      throw new Unsatisfiable(
+        `the pattern ${schema.pattern} is not a JavaScript regex; add a seed in x-portolan-qa`,
+      );
+    }
     const found = PATTERN_CANDIDATES.find(
       (candidate) => pattern.test(candidate) && candidate.length >= min && candidate.length <= max,
     );

@@ -114,3 +114,20 @@ describe("existing cases are unchanged", () => {
     expect(caseContentSha(ui)).toMatch(/^[0-9a-f]{64}$/);
   });
 });
+
+describe("a check's regular expression", () => {
+  it("is rejected when the case is parsed, not when it runs", () => {
+    expect(() =>
+      parseCase({
+        schema: 1,
+        id: "a/b",
+        title: "t",
+        suite: "api",
+        effect: "read",
+        mode: "http",
+        steps: [{ request: { method: "GET", path: "/x" } }],
+        expect: [{ json: { path: "a", matches: "(unclosed" } }],
+      }),
+    ).toThrow(/regular expression/);
+  });
+});

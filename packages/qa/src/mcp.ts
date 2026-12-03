@@ -426,7 +426,7 @@ export function createQaMcpServer(service: QaService, deps: QaMcpDeps = {}): Mcp
     },
     async ({ spec, generate, ...rest }) =>
       guarded(async () => {
-        const imported = await apiInit(qa.config, { spec });
+        const imported = await apiInit(qa.config, { spec, confine: true });
         if (generate !== true) return imported;
         return { ...imported, generated: apiGenerate(qa.config, qa, apiOptionsOf(rest)) };
       })(),

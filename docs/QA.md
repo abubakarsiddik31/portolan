@@ -613,7 +613,11 @@ produces no diff.
 
 - Effect is derived from the HTTP method. A mutating request in a `read` case,
   or in an environment with `writes: false` (the default), is refused. A POST
-  that only reads (a search, an LLM completion) is declared `safe: true`.
+  that only reads (a search, an LLM completion) is declared `safe: true`; on a
+  read-only environment the operator must also list it under the environment's
+  `safeRequests` (`["POST /v1/chat"]`), so a case author cannot vouch for itself.
+- A replay that ends `unknown_outcome` stops the repeat and verify loops: the
+  write may have happened, and another attempt could do it twice.
 - Requests stay on the environment's origin; redirects are not followed.
 - Credentials come from `QA_*` environment variables named in the
   environment's `auth` block (bearer, header or basic) and are scrubbed from

@@ -98,7 +98,9 @@ Name the environment in `.portolan/config.json`, with credentials read from
 ```
 
 `writes` is off by default, so a new environment can only read. Point writes at
-a dev or QA environment, never production.
+a dev or QA environment, never production. A POST that only reads, such as a
+search or an LLM completion, runs on a read-only environment once you list it:
+`"safeRequests": ["POST /v1/chat"]`.
 
 What it generates, from the Schemathesis check catalog: the documented status,
 content type and schema; no 5xx; invalid input rejected with a 4xx; missing or

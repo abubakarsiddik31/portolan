@@ -57,8 +57,10 @@ spec under \`x-portolan-qa\` on an operation, so a regeneration keeps them:
   exists, a working login (use \`\${env.QA_*}\` for secrets).
 - \`skip: "reason"\` — an operation that must not run (sends email, costs money).
 - Business rules: totals, permissions, state machines, limits. Write a case.
-- \`safe: true\` — a POST that only reads, such as a completion or a search. It
-  then runs on a read-only environment. Say this only when it is true.
+- \`safe: true\` — a POST that only reads, such as a completion or a search. Say
+  this only when it is true. On a read-only environment it still needs the
+  operator to list the request under \`safeRequests\` (\`["POST /v1/chat"]\`) in
+  the environment: your say-so is not enough, so ask me to add it.
 
 ## LLM and streaming endpoints
 

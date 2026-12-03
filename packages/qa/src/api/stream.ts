@@ -317,7 +317,9 @@ export function evaluateStreamCheck(check: StreamCheck, response: HttpResult): C
   }
 
   if (check.gap_ms !== undefined) {
-    let previous = 0;
+    // The wait for the first event is time to first byte, which `ttfb_ms` checks; a gap
+    // is a stall between events.
+    let previous = events[0]?.at ?? 0;
     for (const [index, event] of events.entries()) {
       const gap = event.at - previous;
       if (gap > check.gap_ms) {

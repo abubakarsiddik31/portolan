@@ -235,3 +235,78 @@ describe("normalize", () => {
     expect(normalize({ enum: [{ nullable: true }] })).toEqual({ enum: [{ nullable: true }] });
   });
 });
+
+describe("what a $ref may read", () => {
+  const withRef = (ref: string) => `openapi: 3.0.3
+info: { title: T, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: a
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "${ref}" }
+`;
+
+  it("reads a file beside the spec", () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "shared.yaml"), "type: object\n");
+    writeFileSync(join(dir, "openapi.yaml"), withRef("shared.yaml"));
+    expect(loadOpenApi(join(dir, "openapi.yaml")).operations).toHaveLength(1);
+  });
+
+  it("refuses a file outside the spec's folder, and a file that is not JSON or YAML", () => {
+    const dir = tmp();
+    mkdirSync(join(dir, "spec"));
+    writeFileSync(join(dir, "secret.yaml"), "token: abc\n");
+    writeFileSync(join(dir, "spec", "notes.txt"), "x");
+    writeFileSync(join(dir, "spec", "up.yaml"), withRef("../secret.yaml"));
+    writeFileSync(join(dir, "spec", "abs.yaml"), withRef(join(dir, "secret.yaml")));
+    writeFileSync(join(dir, "spec", "txt.yaml"), withRef("notes.txt"));
+    for (const name of ["up", "abs", "txt"]) {
+      expect(() => loadOpenApi(join(dir, "spec", `${name}.yaml`))).toThrow(
+        /leaves the spec's folder/,
+      );
+    }
+  });
+
+  it("a parse error does not quote the file, which may not be a spec at all", () => {
+    expect(() => parseOpenApi("[default]\naws_access_key_id = AKIAEXAMPLE\n", "creds")).toThrow(
+      /not valid JSON or YAML/,
+    );
+    try {
+      parseOpenApi("[default]\naws_access_key_id = AKIAEXAMPLE\n", "creds");
+    } catch (error) {
+      expect((error as Error).message).not.toContain("AKIAEXAMPLE");
+    }
+  });
+
+  it("stops a spec whose shared schemas multiply out instead of hanging", () => {
+    const schemas: string[] = [];
+    for (let level = 0; level < 24; level += 1) {
+      const next = `{ $ref: "#/components/schemas/L${level + 1}" }`;
+      schemas.push(`    L${level}: { type: object, properties: { a: ${next}, b: ${next} } }`);
+    }
+    schemas.push("    L24: { type: string }");
+    const text = `openapi: 3.0.3
+info: { title: T, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: a
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/L0" }
+components:
+  schemas:
+${schemas.join("\n")}
+`;
+    expect(() => parseOpenApi(text, "big.yaml")).toThrow(/too large to expand/);
+  });
+});

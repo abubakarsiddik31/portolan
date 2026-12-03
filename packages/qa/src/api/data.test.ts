@@ -160,3 +160,14 @@ describe("withUniq", () => {
     expect(withUniq({ a: ["x-${uniq}"], b: 1 }, "T")).toEqual({ a: ["x-T"], b: 1 });
   });
 });
+
+describe("a pattern JavaScript cannot compile", () => {
+  it("leaves the field unsatisfiable instead of crashing the whole spec", () => {
+    const result = generateValid(
+      { type: "string", pattern: "(?i)^[a-z]+$" },
+      { preferExamples: false },
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toMatch(/not a JavaScript regex/);
+  });
+});

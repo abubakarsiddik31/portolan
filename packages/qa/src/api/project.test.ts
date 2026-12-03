@@ -231,4 +231,23 @@ describe("qa api init, hardened", () => {
     expect(Object.keys(after?.cases ?? {})).toEqual(Object.keys(before?.cases ?? {}));
     expect(apiGenerate(config, service).written).toEqual([]);
   });
+  it("a scoped generate writes only the named operations and leaves the rest as new", async () => {
+    const { config, service } = project();
+    await apiInit(config, { spec: "openapi.yaml" });
+
+    const scoped = apiGenerate(config, service, { operations: ["getMe"] });
+    expect(scoped.written.length).toBeGreaterThan(0);
+    expect(scoped.written.every((id) => id.startsWith("api/getme/"))).toBe(true);
+    expect(scoped.stale).toEqual([]);
+
+    // the other operations are still unknown to the project, so a full generate adds them
+    expect(Object.keys(readApiState(config)?.operations ?? {})).toEqual(["getMe"]);
+    const full = apiGenerate(config, service);
+    expect(full.operations.added).not.toContain("getMe");
+    expect(full.written.some((id) => id.startsWith("api/createitem/"))).toBe(true);
+
+    expect(() => apiGenerate(config, service, { operations: ["nope"] })).toThrow(
+      /no operation nope/,
+    );
+  });
 });

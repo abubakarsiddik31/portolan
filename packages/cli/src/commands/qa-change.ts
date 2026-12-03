@@ -14,6 +14,8 @@ Commands:
   start "<title>"        open a record (--criterion TEXT, repeatable; --id ID; --base REF)
   list                   the records
   status <id>            every condition's state, open findings, the verdict it would get
+  design <id>            propose the test design for the operations the change touches
+                         (--apply adds it to the record)
   update <id> --ops FILE apply edits from a JSON array of operations (see qa_change_update)
   verdict <id>           the verdict from the exit criteria (--finish stores it on the record)
   record <id>            the record as Markdown (--out FILE to write it)
@@ -93,6 +95,29 @@ export async function runQaChange(
         );
       }
 
+      case "design": {
+        if (target === undefined) {
+          err("usage: portolan qa change design <id> [--apply]");
+          return 2;
+        }
+        const result = change.designForChange(
+          config,
+          target,
+          booleanFlag(args, "apply") ? { apply: true } : {},
+        );
+        return show(result, () =>
+          [
+            ...result.proposed.map(
+              (item) => `  ${item.risk.padEnd(8)} ${item.technique.padEnd(14)} ${item.statement}`,
+            ),
+            ...result.uncovered.map(
+              (item) => `  not covered: ${item.operation} ${item.check}: ${item.reason}`,
+            ),
+            ...result.next.map((line) => `next: ${line}`),
+          ].join("\n"),
+        );
+      }
+
       case "update": {
         const file = stringFlag(args, "ops");
         if (target === undefined || file === undefined) {
@@ -108,6 +133,10 @@ export async function runQaChange(
         }
         const result = change.updateChange(config, target, parsed.data, {
           lookupCase: change.caseLookup((run) => service.getRun(run)),
+          lookupRun: change.runLookup(
+            (run) => service.getRun(run),
+            (caseId) => service.caseRead(caseId).spec.tags,
+          ),
           by: "user",
         });
         return show(

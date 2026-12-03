@@ -215,6 +215,16 @@ function derive(state: ApiState, spec: ApiSpec, given: ApiOptions): Suite {
   });
 }
 
+/** The current spec, the suite derived from it, and the state: what change QA designs from. */
+export function apiSuite(
+  config: QaConfig,
+  options: ApiOptions = {},
+): { state: ApiState; spec: ApiSpec; suite: Suite } {
+  const state = requireState(config);
+  const spec = loadSpec(config, state);
+  return { state, spec, suite: derive(state, spec, options) };
+}
+
 /** What the generated suite would contain, without writing anything. */
 export function apiPlan(config: QaConfig, options: ApiOptions = {}): ApiPlan {
   const state = requireState(config);
@@ -266,11 +276,39 @@ export type ApiGenerateReport = {
 export function apiGenerate(
   config: QaConfig,
   service: QaService,
-  options: ApiOptions & { onlyChanged?: boolean; prune?: boolean; dryRun?: boolean } = {},
+  options: ApiOptions & {
+    onlyChanged?: boolean;
+    prune?: boolean;
+    dryRun?: boolean;
+    /** Generate only for these operation ids (a change's scope); the rest is left alone. */
+    operations?: string[];
+  } = {},
 ): ApiGenerateReport {
   const state = requireState(config);
   const spec = loadSpec(config, state);
-  const derived = derive(state, spec, options);
+  const full = derive(state, spec, options);
+
+  const scope = options.operations === undefined ? undefined : new Set(options.operations);
+  if (scope !== undefined) {
+    const unknown = [...scope].filter((id) => !spec.operations.some((op) => op.id === id));
+    if (unknown.length > 0) {
+      throw new QaError("not_found", `the spec has no operation ${unknown.join(", ")}`, {
+        next: ["qa_api_coverage lists the operation ids"],
+      });
+    }
+  }
+  const inScope = (item: QaCase): boolean =>
+    scope === undefined ||
+    scope.has(item.openapi?.operation_id ?? "") ||
+    item.tags.some((tag) => tag.startsWith("op:") && scope.has(tag.slice(3)));
+  const derived: Suite =
+    scope === undefined
+      ? full
+      : {
+          ...full,
+          cases: full.cases.filter(inScope),
+          uncovered: full.uncovered.filter((item) => scope.has(item.operation)),
+        };
 
   const known = state.operations;
   const operations = {
@@ -333,6 +371,8 @@ export function apiGenerate(
 
   for (const [id, entry] of Object.entries(state.cases)) {
     if (derivedIds.has(id)) continue;
+    // A scoped run says nothing about the cases of other operations.
+    if (scope !== undefined && !scope.has(entry.operation)) continue;
     const existing = onDisk.get(id);
     if (existing === undefined) {
       delete nextCases[id];
@@ -349,8 +389,10 @@ export function apiGenerate(
   }
 
   if (options.dryRun !== true) {
-    const nextOperations: Record<string, string> = {};
+    const nextOperations: Record<string, string> =
+      scope === undefined ? {} : { ...state.operations };
     for (const op of spec.operations) {
+      if (scope !== undefined && !scope.has(op.id)) continue;
       // An operation we did not add stays unrecorded, so a later generate still sees it as new.
       if (options.onlyChanged === true && addedSet.has(op.id)) continue;
       nextOperations[op.id] = op.sha;

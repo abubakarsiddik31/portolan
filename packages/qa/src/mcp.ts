@@ -4,10 +4,17 @@ import { z } from "zod";
 
 import { apiCoverage, apiGenerate, apiInit, apiPlan } from "./api/project.js";
 import {
+  attachCheck,
   caseLookup,
   changeList,
   changeMarkdown,
+  designForChange,
+  importJunit,
+  listTools,
   OpSchema,
+  readRecord,
+  runLookup,
+  runTool,
   startChange,
   statusChange,
   updateChange,
@@ -461,18 +468,43 @@ export function createQaMcpServer(service: QaService, deps: QaMcpDeps = {}): Mcp
         only_changed: z.boolean().optional(),
         prune: z.boolean().optional().describe("Delete cases whose operation left the spec."),
         dry_run: z.boolean().optional(),
+        for_change: z
+          .string()
+          .optional()
+          .describe(
+            "A QA record id: generate only for the operations that change adds or changes, and leave the rest of the suite alone.",
+          ),
+        operations: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Generate only for these operation ids."),
         ...API_OPTIONS,
       },
     },
-    async ({ only_changed, prune, dry_run, ...rest }) =>
-      guarded(() =>
-        apiGenerate(qa.config, qa, {
+    async ({ only_changed, prune, dry_run, for_change, operations, ...rest }) =>
+      guarded(() => {
+        const scope =
+          for_change === undefined
+            ? undefined
+            : (() => {
+                const found = readRecord(qa.config, for_change).scope.operations;
+                if (found === undefined) {
+                  throw new QaError(
+                    "precondition_failed",
+                    `record "${for_change}" has no operation scope`,
+                  );
+                }
+                return [...found.added, ...found.changed];
+              })();
+        const only = operations ?? scope;
+        return apiGenerate(qa.config, qa, {
           ...apiOptionsOf(rest),
+          ...(only !== undefined ? { operations: only } : {}),
           ...(only_changed !== undefined ? { onlyChanged: only_changed } : {}),
           ...(prune !== undefined ? { prune } : {}),
           ...(dry_run !== undefined ? { dryRun: dry_run } : {}),
-        }),
-      )(),
+        });
+      })(),
   );
 
   server.registerTool(
@@ -512,7 +544,7 @@ export function createQaMcpServer(service: QaService, deps: QaMcpDeps = {}): Mcp
     "qa_change_update",
     {
       description:
-        "Edit a QA record with small checked operations: criterion.add, risk.add, condition.add (technique + risk), condition.set (block or waive with a reason), check.case (a run id and case id, read from the store so the result cannot be claimed), check.manual (your own observation; it cannot prove a high-risk condition), finding.add, finding.set (fixed needs a passing check run after the fix), session.add (exploratory charter and notes), promote. Returns the new ids and the standing.",
+        "Edit a QA record with small checked operations: criterion.add, risk.add, condition.add (technique + risk), condition.set (block or waive with a reason), check.run (a run id: links every case result to the conditions with the same operation and check class, in one call), check.case (a run id and case id, read from the store so the result cannot be claimed), check.manual (your own observation; it cannot prove a high-risk condition), finding.add, finding.set (fixed needs a passing check run after the fix), session.add (exploratory charter and notes), promote. Returns the new ids and the standing.",
       inputSchema: {
         id: z.string().min(1).describe("Record id."),
         ops: z.array(OpSchema).min(1).max(50),
@@ -520,8 +552,113 @@ export function createQaMcpServer(service: QaService, deps: QaMcpDeps = {}): Mcp
     },
     async ({ id, ops }) =>
       guarded(() =>
-        updateChange(qa.config, id, ops, { lookupCase: caseLookup((run) => qa.getRun(run)) }),
+        updateChange(qa.config, id, ops, {
+          lookupCase: caseLookup((run) => qa.getRun(run)),
+          lookupRun: runLookup(
+            (run) => qa.getRun(run),
+            (caseId) => qa.caseRead(caseId).spec.tags,
+          ),
+        }),
       )(),
+  );
+
+  server.registerTool(
+    "qa_change_design",
+    {
+      description:
+        "Propose the test design for the API operations a change adds or changes, from the spec: per operation the techniques a tester would apply (equivalence, boundary, negative, authz, idempotency, state, plus OWASP API checks such as mass assignment and data exposure), each with a risk and the reason. It is a proposal: show it to the user first. With apply, the conditions are added to the record. Lists what the generated cases cannot cover; that is yours to test another way or waive.",
+      inputSchema: {
+        id: z.string().min(1).describe("Record id."),
+        apply: z.boolean().optional().describe("Add the proposed conditions to the record."),
+      },
+    },
+    async ({ id, apply }) =>
+      guarded(() => designForChange(qa.config, id, apply === undefined ? {} : { apply }))(),
+  );
+
+  server.registerTool(
+    "qa_tools",
+    {
+      description:
+        "The external test tools an operator has declared (pytest, vitest, Playwright, Schemathesis...), what each does and whether it can write. Run one with qa_exec.",
+      inputSchema: {},
+    },
+    async () => guarded(() => ({ tools: listTools(qa.config) }))(),
+  );
+
+  server.registerTool(
+    "qa_exec",
+    {
+      description:
+        "Run a declared external test tool by name and read its JUnit result: counts, the failing tests, a log tail. You never give a command line. A tool that can write runs only on an environment with writes on. A run with no tests is an error, not a pass. With record and conditions, the result is attached to the QA record as a check that covers those conditions.",
+      inputSchema: {
+        tool: z.string().min(1),
+        env: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Named environment: gives the tool its base URL and gates writes."),
+        record: z.string().optional().describe("QA record id to attach the result to."),
+        conditions: z
+          .array(z.string().min(1))
+          .max(50)
+          .optional()
+          .describe("Condition ids this run proves; required with record."),
+      },
+    },
+    async ({ tool, env, record, conditions }) =>
+      guarded(async () => {
+        const result = await runTool(qa.config, tool, env === undefined ? {} : { env });
+        const status =
+          record === undefined
+            ? undefined
+            : attachCheck(qa.config, record, {
+                kind: "tool",
+                ref: `tool:${result.tool}/${result.id}`,
+                status: result.status,
+                conditions: conditions ?? [],
+                summary: result.summary,
+              });
+        return {
+          ...result,
+          next:
+            result.status === "pass"
+              ? [
+                  "the result is recorded as evidence; qa_change_verdict shows where the change stands",
+                ]
+              : result.status === "fail"
+                ? [
+                    "read failures, decide app bug or test bug, and record a finding for a real defect",
+                  ]
+                : ["the run did not show anything: fix the tool or its command, then run again"],
+          ...(status !== undefined ? { standing: status.verdict.state } : {}),
+        };
+      })(),
+  );
+
+  server.registerTool(
+    "qa_import",
+    {
+      description:
+        "Read a JUnit XML result file inside the project (from CI or a tool you ran yourself) and attach it to a QA record as a check covering the named conditions. The status comes from the file, and a file with no tests is an error.",
+      inputSchema: {
+        junit: z.string().min(1).describe("Path to the JUnit XML file, relative to the project."),
+        record: z.string().min(1),
+        conditions: z.array(z.string().min(1)).min(1).max(50),
+      },
+    },
+    async ({ junit, record, conditions }) =>
+      guarded(() => {
+        const result = importJunit(qa.config, junit);
+        const status = attachCheck(qa.config, record, {
+          kind: "import",
+          ref: `import:${junit}`,
+          status: result.status,
+          conditions,
+          summary: result.summary,
+        });
+        return { ...result, standing: status.verdict.state, next: status.next };
+      })(),
   );
 
   server.registerTool(

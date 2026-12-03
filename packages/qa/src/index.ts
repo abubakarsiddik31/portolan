@@ -8,6 +8,7 @@ export * from "./api/project.js";
 export * from "./api/run.js";
 export * from "./api/skill.js";
 export * from "./api/template.js";
+export * as change from "./change/index.js";
 export * from "./checks.js";
 export * from "./config.js";
 export * from "./environments.js";

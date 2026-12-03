@@ -41,7 +41,111 @@ const DoStepSchema = z.discriminatedUnion("do", [
   }),
 ]);
 
+const Scalar = z.union([z.string(), z.number(), z.boolean()]);
+
+export const HTTP_METHODS = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"] as const;
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+
+/** Methods that must not change server state. */
+export const SAFE_METHODS: readonly HttpMethod[] = ["GET", "HEAD", "OPTIONS"];
+
+export function isMutating(method: HttpMethod): boolean {
+  return !SAFE_METHODS.includes(method);
+}
+
+/**
+ * One HTTP request. `path` is relative to the environment's base URL, or an
+ * absolute URL on that same origin. Values may hold `${fixture.*}`, `${env.QA_*}`,
+ * `${save.*}` and `${uniq}` placeholders; a value that is exactly one `${save.*}`
+ * keeps the saved value's JSON type.
+ */
+export const RequestSchema = z
+  .object({
+    method: z.enum(HTTP_METHODS),
+    path: z.string().min(1),
+    query: z.record(z.string(), z.union([Scalar, z.array(Scalar)])).optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    /** A JSON body. Sent as application/json unless a content-type header says otherwise. */
+    body: z.unknown().optional(),
+    /** A form body, sent as application/x-www-form-urlencoded. Not with `body`. */
+    form: z.record(z.string(), z.string()).optional(),
+    /** A profile name to send that profile's credentials, or `none` to send none. */
+    auth: z.string().min(1).optional(),
+  })
+  .refine((value) => !(value.body !== undefined && value.form !== undefined), {
+    message: "a request has a body or a form, not both",
+  });
+
+const JSON_TYPES = ["string", "number", "integer", "boolean", "object", "array", "null"] as const;
+
+const JsonCheckSchema = z
+  .object({
+    /** `$` is the whole body; otherwise a dot path such as `items.0.id`. */
+    path: z.string().min(1),
+    equals: z.unknown().optional(),
+    exists: z.boolean().optional(),
+    matches: z.string().min(1).optional(),
+    type: z.enum(JSON_TYPES).optional(),
+  })
+  .refine(
+    (value) =>
+      Object.hasOwn(value, "equals") ||
+      value.exists !== undefined ||
+      value.matches !== undefined ||
+      value.type !== undefined,
+    { message: "a json check needs equals, exists, matches or type" },
+  );
+
+const HeaderCheckSchema = z
+  .object({
+    name: z.string().min(1),
+    equals: z.string().optional(),
+    exists: z.boolean().optional(),
+    matches: z.string().min(1).optional(),
+  })
+  .refine(
+    (value) =>
+      value.equals !== undefined || value.exists !== undefined || value.matches !== undefined,
+    { message: "a header check needs equals, exists or matches" },
+  );
+
+/** Checks on an HTTP response. */
+export const HttpCheckSchema = z.union([
+  /** An exact status, a list of statuses, or a class such as `2xx`. */
+  z.object({
+    status: z.union([
+      z.number().int().min(100).max(599),
+      z.array(z.number().int().min(100).max(599)).min(1),
+      z.string().regex(/^[1-5]xx$/),
+    ]),
+  }),
+  z.object({ json: JsonCheckSchema }),
+  z.object({ header: HeaderCheckSchema }),
+  /** The JSON body conforms to this JSON Schema. */
+  z.object({ schema: z.record(z.string(), z.unknown()) }),
+  /** The response arrived within this many milliseconds. */
+  z.object({ latency_ms: z.number().int().min(1) }),
+]);
+
+export const HttpStepSchema = z.object({
+  request: RequestSchema,
+  /** Name -> JSON path in the response body, or `header:<name>` for a header. */
+  save: z
+    .record(
+      z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/, "a saved name is an identifier"),
+      z.string(),
+    )
+    .optional(),
+  /** Checks run on this step's response, before the next step. */
+  expect: z.array(HttpCheckSchema).optional(),
+  /** Sent as the `Idempotency-Key` header. */
+  idempotency_key: z.string().min(1).optional(),
+  /** Required for a mutating request in an `irreversible` case. */
+  confirm: z.boolean().optional(),
+});
+
 export const StepSchema = z.union([
+  HttpStepSchema,
   z.object({
     op: z.string().min(1),
     params: z.record(z.string(), z.unknown()).optional(),
@@ -87,6 +191,7 @@ export const CheckSchema = z.union([
       params: z.record(z.string(), z.unknown()).optional(),
     }),
   }),
+  HttpCheckSchema,
 ]);
 
 export const CaseStatusSchema = z.enum(["draft", "verified", "broken", "disabled"]);
@@ -118,8 +223,15 @@ export const QaCaseSchema = z
         z.object({ site: z.string().min(1), pending: z.string().min(1).max(300) }),
       ])
       .optional(),
+    // Absent means a browser case. Left optional with no default so adding it
+    // does not change the content hash of an existing case.
+    mode: z.enum(["ui", "http"]).optional(),
+    // The OpenAPI operation an http case exercises. Used to track drift.
+    openapi: z.object({ file: z.string().min(1), operation_id: z.string().min(1) }).optional(),
     setup: z.array(StepSchema).default([]),
     steps: z.array(StepSchema).min(1),
+    // Runs after the steps, pass or fail, to remove what the case created.
+    teardown: z.array(StepSchema).optional(),
     expect: z.array(CheckSchema).default([]),
     fixtures: z.array(z.string().min(1)).default([]),
     source: z
@@ -146,14 +258,89 @@ export const QaCaseSchema = z
     verifiedSha: z.string().min(1).optional(),
   })
   .superRefine((value, ctx) => {
-    if (value.effect !== "read" && value.map === undefined) {
+    const http = value.mode === "http";
+
+    if (!http && value.effect !== "read" && value.map === undefined) {
       ctx.addIssue({
         code: "custom",
         message: "a write case needs a map so its effects are governed",
         path: ["map"],
       });
     }
+
+    const phases = [
+      ["setup", value.setup],
+      ["steps", value.steps],
+      ["teardown", value.teardown ?? []],
+    ] as const;
+
+    for (const [phase, steps] of phases) {
+      for (const [index, step] of steps.entries()) {
+        const isHttp = isHttpStep(step);
+        if (http && !isHttp) {
+          ctx.addIssue({
+            code: "custom",
+            message: 'an http case has only request steps; remove this step or drop mode "http"',
+            path: [phase, index],
+          });
+        }
+        if (!http && isHttp) {
+          ctx.addIssue({
+            code: "custom",
+            message: 'a request step needs mode "http"',
+            path: [phase, index],
+          });
+        }
+        if (isHttp && value.effect === "read" && isMutating(step.request.method)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `${step.request.method} changes server state, but the case says effect: read`,
+            path: [phase, index, "request", "method"],
+          });
+        }
+      }
+    }
+
+    if (!http && value.teardown !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: 'teardown is only for http cases (mode "http")',
+        path: ["teardown"],
+      });
+    }
+
+    for (const [index, check] of value.expect.entries()) {
+      if (http !== isHttpCheck(check)) {
+        ctx.addIssue({
+          code: "custom",
+          message: http
+            ? "an http case checks the response: status, json, header, schema or latency_ms"
+            : 'this check reads an HTTP response and needs mode "http"',
+          path: ["expect", index],
+        });
+      }
+    }
   });
+
+export type HttpStep = z.infer<typeof HttpStepSchema>;
+export type HttpCheck = z.infer<typeof HttpCheckSchema>;
+export type HttpRequest = z.infer<typeof RequestSchema>;
+
+export function isHttpStep(step: unknown): step is HttpStep {
+  return step !== null && typeof step === "object" && "request" in step;
+}
+
+export function isHttpCheck(check: unknown): check is HttpCheck {
+  return (
+    check !== null &&
+    typeof check === "object" &&
+    ("status" in check ||
+      "json" in check ||
+      "header" in check ||
+      "schema" in check ||
+      "latency_ms" in check)
+  );
+}
 
 export type GovernedMap = { site: string; version: number; op: string };
 

@@ -19,9 +19,10 @@ import {
   Substrate,
 } from "@abubakarsiddiik/substrate";
 
+import { runHttpCase } from "./api/run.js";
 import { type CheckOutcome, evaluateCheck } from "./checks.js";
 import type { EvidenceMode } from "./config.js";
-import type { RunEnvironment } from "./environments.js";
+import { loginCommand, type RunEnvironment } from "./environments.js";
 import { QaError, type QaErrorCode } from "./errors.js";
 import {
   caseNames,
@@ -31,14 +32,27 @@ import {
   redactValues,
   resolveValues,
 } from "./fixtures.js";
-import { governedMap, type QaCase, type QaCheck, type QaLocator, type QaStep } from "./spec.js";
+import { scrubEvent, scrubResult } from "./scrub.js";
+import {
+  governedMap,
+  type HttpStep,
+  type QaCase,
+  type QaCheck,
+  type QaLocator,
+  type QaStep,
+} from "./spec.js";
 import type { QaSubstrate, QaView } from "./types.js";
+
+export { scrubResult } from "./scrub.js";
+
+/** A step that drives the browser, as opposed to a request. */
+type UiStep = Exclude<QaStep, HttpStep>;
 
 export type RunTrigger = "manual" | "changed" | "verify" | "ci" | "mcp" | "plan";
 
 export type StepEvent = {
   at: string;
-  phase: "setup" | "step" | "check";
+  phase: "setup" | "step" | "check" | "teardown";
   index: number;
   kind: string;
   ok: boolean;
@@ -202,36 +216,6 @@ async function runAttempt(
 }
 
 /**
- * Scrub resolved secrets from the free-text fields of a result.
- *
- * Structural fields (`case_id`, `status`, `fail_code`, an event's `kind`) are
- * left alone: a short secret such as `admin` must not rewrite a case id or a
- * status the store and `verify` read back.
- */
-export function scrubResult(result: CaseResult, secrets: Set<string>): CaseResult {
-  if (secrets.size === 0) return result;
-  const scrub = (value: unknown): unknown => redactValues(value, [], secrets);
-
-  return {
-    ...result,
-    ...(result.fail_reason !== undefined
-      ? { fail_reason: redactText(result.fail_reason, [], secrets) }
-      : {}),
-    ...(result.expected !== undefined ? { expected: scrub(result.expected) } : {}),
-    ...(result.actual !== undefined ? { actual: scrub(result.actual) } : {}),
-    ...(result.events !== undefined
-      ? { events: result.events.map((event) => scrubEvent(event, secrets)) }
-      : {}),
-  };
-}
-
-function scrubEvent(event: StepEvent, secrets: Set<string>): StepEvent {
-  return event.detail === undefined
-    ? event
-    : { ...event, detail: redactValues(event.detail, [], secrets) };
-}
-
-/**
  * Hold a substrate to one origin: `goto` and `fetch` throw for any other. Map
  * ops reach the network through these two, and an op route may be absolute.
  */
@@ -274,10 +258,25 @@ async function attemptCore(
   input: RunInput,
   evidenceMode: EvidenceMode,
 ): Promise<CaseResult> {
+  if (spec.mode === "http") return runHttpCase(spec, attempt, input, evidenceMode);
+
   const started = (input.now ?? (() => new Date()))().getTime();
   const events: StepEvent[] = [];
   const now = input.now ?? (() => new Date());
   const redact = input.redact ?? [];
+
+  // A profile with only API credentials has no browser session to load.
+  if (input.environment !== undefined && input.environment.storageState === undefined) {
+    return {
+      case_id: spec.id,
+      status: "fail",
+      attempt,
+      duration_ms: 0,
+      fail_code: "auth_missing",
+      fail_reason: `profile ${input.environment.name}/${input.environment.profile} has API credentials but no browser session, so a browser case cannot run`,
+      next: [loginCommand(input.environment.name, input.environment.profile)],
+    };
+  }
 
   let substrate: QaSubstrate | undefined;
   // Unique per attempt, so a rerun never replays the last run's stored write.
@@ -290,9 +289,10 @@ async function attemptCore(
       headless: input.headless ?? true,
       ...(input.executablePath !== undefined ? { executablePath: input.executablePath } : {}),
       timeoutMs: input.timeoutMs ?? 15_000,
-      ...(input.environment !== undefined
-        ? { storageState: input.environment.storageState, readOnly: !input.environment.writes }
+      ...(input.environment?.storageState !== undefined
+        ? { storageState: input.environment.storageState }
         : {}),
+      ...(input.environment !== undefined ? { readOnly: !input.environment.writes } : {}),
     });
     substrate =
       input.environment === undefined
@@ -724,6 +724,10 @@ async function executeStep(
     });
   }
 
+  if ("request" in step) {
+    throw new QaError("invalid_request", 'a request step needs a case with mode "http"');
+  }
+
   const locator = step.target ?? { role: "textbox" };
   let view = substrate.state() ?? (await substrate.view());
   let result = await actOn(locator, step, substrate, view);
@@ -777,7 +781,7 @@ async function verifyFill(
   throw new QaError("value_lost", "fill did not stick", { expected });
 }
 
-async function actOn(locator: QaLocator, step: QaStep, substrate: QaSubstrate, view: QaView) {
+async function actOn(locator: QaLocator, step: UiStep, substrate: QaSubstrate, view: QaView) {
   const matches = matchingNodes(view.snapshot.nodes, locator);
   const node = matches.find((candidate) => matchesContext(candidate, locator, view)) ?? matches[0];
   if (node === undefined) {
@@ -806,7 +810,7 @@ function matchesContext(node: { nodeId: string }, locator: QaLocator, view: QaVi
   return entry?.ctx?.toLowerCase().includes(locator.ctx.toLowerCase()) ?? false;
 }
 
-function stepAction(step: QaStep): {
+function stepAction(step: UiStep): {
   do: "click" | "check" | "uncheck" | "fill" | "select" | "press";
   value?: string;
   key?: string;
@@ -834,6 +838,7 @@ function resolveStep(step: QaStep, context: ResolveContext): unknown {
 }
 
 function stepKind(step: QaStep): string {
+  if ("request" in step) return `http:${step.request.method}`;
   if ("goto" in step) return "goto";
   if ("await" in step) return `await:${step.await}`;
   if ("op" in step) return `op:${step.op}`;

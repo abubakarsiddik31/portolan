@@ -103,7 +103,7 @@ search or an LLM completion, runs on a read-only environment once you list it:
 `"safeRequests": ["POST /v1/chat"]`.
 
 What it generates, from the Schemathesis check catalog: the documented status,
-content type and schema; no 5xx; invalid input rejected with a 4xx; missing or
+content type and schema; no 5xx; invalid input rejected with a 400 or 422 (or another 4xx the spec documents; a 401 is not a rejection); missing or
 bad auth refused; create, read back, update, delete and then 404, with cleanup;
 repeated PUT and DELETE and `Idempotency-Key` replay; and, with
 `--profiles owner,other`, that one account cannot reach another's object.

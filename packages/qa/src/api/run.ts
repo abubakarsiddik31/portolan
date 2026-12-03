@@ -209,13 +209,16 @@ export async function runHttpCase(
         ok: outcome.ok,
       });
       if (!outcome.ok) {
-        failure = new Failure(
-          "assertion_failed",
-          outcome.message,
-          spec.steps.length + offset,
-          outcome.expected,
-          outcome.actual,
-        );
+        failure =
+          "status" in check && unauthenticated(check.status, last)
+            ? rejectedCredential(input, spec.steps.length + offset, last, outcome.expected)
+            : new Failure(
+                "assertion_failed",
+                outcome.message,
+                spec.steps.length + offset,
+                outcome.expected,
+                outcome.actual,
+              );
         break;
       }
     }
@@ -424,6 +427,9 @@ function firstFailure(
   for (const check of context.step.expect ?? []) {
     const outcome = evaluateHttpCheck(resolveCheck(check, context.state), response);
     if (!outcome.ok) {
+      if ("status" in check && unauthenticated(check.status, response)) {
+        return rejectedCredential(context.input, context.index, response, outcome.expected);
+      }
       return new Failure(
         "assertion_failed",
         outcome.message,
@@ -435,6 +441,7 @@ function firstFailure(
   }
 
   if (context.requireSuccess && (response.status < 200 || response.status >= 300)) {
+    if (response.status === 401) return rejectedCredential(context.input, context.index, response, "2xx");
     return new Failure(
       "assertion_failed",
       `${method} ${path} returned ${response.status}; a request with no status check must return 2xx`,
@@ -445,6 +452,33 @@ function firstFailure(
   }
 
   return undefined;
+}
+
+/** A 401 the check did not ask for: the credential was rejected, not the behaviour under test. */
+function unauthenticated(want: number | number[] | string, response: HttpResult): boolean {
+  if (response.status !== 401) return false;
+  return !(Array.isArray(want) ? want.includes(401) : want === 401 || want === "4xx");
+}
+
+/**
+ * Report a 401 as a credential problem. Counting it as an assertion failure would make a
+ * missing or expired token look like an API bug, and counting it as a rejection would let
+ * an invalid-input case pass without ever reaching validation.
+ */
+function rejectedCredential(
+  input: RunInput,
+  index: number,
+  response: HttpResult,
+  expected: unknown,
+): Failure {
+  const profile = input.environment?.profile;
+  return new Failure(
+    "auth_missing",
+    `the API answered 401, so the credential${profile === undefined ? "" : ` for profile "${profile}"`} was missing, wrong or expired; this case did not reach the behaviour it tests`,
+    index,
+    expected,
+    describeResponse(response),
+  );
 }
 
 /**
@@ -462,6 +496,7 @@ async function executeSampled(context: RequestContext, samples: number): Promise
     try {
       last = await executeRequest(context);
     } catch (error) {
+      if (error instanceof Failure && error.code === "auth_missing") throw error;
       const failed =
         error instanceof Failure || (error instanceof QaError && error.code === "timeout");
       if (!failed) throw error;
@@ -671,7 +706,7 @@ function nextFor(code: QaErrorCode, id: string): string[] {
     case "unknown_outcome":
       return [`qa result --case ${id}`, "do not retry: check whether the write happened first"];
     case "auth_missing":
-      return ["set the QA_* variable the profile's auth names, then run again"];
+      return ["check the QA_* variable the profile's auth names holds a valid token, then run again"];
     case "harness_error":
       return ["check that the server is running at the base URL"];
     default:

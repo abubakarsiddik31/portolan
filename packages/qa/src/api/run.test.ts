@@ -205,7 +205,8 @@ describe("http cases", () => {
       ],
     });
     const result = await run(spec, { environment: environment() });
-    expect(result).toMatchObject({ status: "fail", fail_code: "assertion_failed", fail_step: 0 });
+    // The wrong password is answered with a 401: a credential problem, and still a failure.
+    expect(result).toMatchObject({ status: "fail", fail_code: "auth_missing", fail_step: 0 });
     expect(result.events?.[0]).toMatchObject({ phase: "setup", ok: false });
   });
 
@@ -257,6 +258,84 @@ describe("http cases", () => {
     const result = await run(httpCase({}), { environment: environment(), env: {} });
     expect(result).toMatchObject({ status: "fail", fail_code: "auth_missing" });
     expect(result.fail_reason).toContain("QA_ADMIN_TOKEN");
+  });
+
+  describe("a 401 the case did not ask for is a credential problem", () => {
+    const stale = { QA_ADMIN_TOKEN: "expired-token" };
+
+    it("on a request with a status check", async () => {
+      const spec = httpCase({
+        steps: [{ request: { method: "GET", path: "/me" }, expect: [{ status: 200 }] }],
+      });
+      const result = await run(spec, { environment: environment(), env: stale });
+      expect(result).toMatchObject({ status: "fail", fail_code: "auth_missing" });
+      expect(result.fail_reason).toContain('profile "admin"');
+      expect(result.actual).toMatchObject({ status: 401 });
+    });
+
+    it("on a request that names no status, which must return 2xx", async () => {
+      const result = await run(httpCase({}), { environment: environment(), env: stale });
+      expect(result).toMatchObject({ status: "fail", fail_code: "auth_missing" });
+    });
+
+    it("an invalid-input case does not pass on it, but passes on a real rejection", async () => {
+      const spec = httpCase({
+        effect: "write",
+        steps: [
+          {
+            request: { method: "POST", path: "/items", body: {} },
+            expect: [{ status: [400, 422] }],
+          },
+        ],
+      });
+      expect(await run(spec, { environment: environment(), env: stale })).toMatchObject({
+        status: "fail",
+        fail_code: "auth_missing",
+      });
+      expect(
+        (await run(spec, { environment: environment(), env: { QA_ADMIN_TOKEN: TEST_TOKEN } }))
+          .status,
+      ).toBe("pass");
+    });
+
+    it("on a case-level status check, as the generated cases use", async () => {
+      const spec = httpCase({
+        effect: "write",
+        steps: [{ request: { method: "POST", path: "/items", body: {} } }],
+        expect: [{ status: [400, 422] }],
+      });
+      expect(await run(spec, { environment: environment(), env: stale })).toMatchObject({
+        status: "fail",
+        fail_code: "auth_missing",
+      });
+      expect(
+        (await run(spec, { environment: environment(), env: { QA_ADMIN_TOKEN: TEST_TOKEN } }))
+          .status,
+      ).toBe("pass");
+    });
+
+    it("still passes when the case expects the 401", async () => {
+      const spec = httpCase({
+        steps: [{ request: { method: "GET", path: "/me" }, expect: [{ status: [401, 403] }] }],
+      });
+      expect((await run(spec, { environment: environment(), env: stale })).status).toBe("pass");
+    });
+
+    it("ends a sampled step at once instead of counting 401s as failed samples", async () => {
+      const spec = httpCase({
+        steps: [
+          {
+            request: { method: "GET", path: "/me" },
+            expect: [{ status: 200 }],
+            samples: 3,
+            min_pass_rate: 0.5,
+          },
+        ],
+      });
+      const result = await run(spec, { environment: environment(), env: stale });
+      expect(result.fail_code).toBe("auth_missing");
+      expect(app.requests.filter((request) => request.url === "/me")).toHaveLength(1);
+    });
   });
 
   it("sends query values, headers, an idempotency key and a JSON content type", async () => {

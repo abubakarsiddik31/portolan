@@ -2,7 +2,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { type CaseResult, runCases } from "../runner.js";
 import { parseCase, type QaCase } from "../spec.js";
-import { FIXTURE_OPENAPI, type FixtureApp, startFixtureApp, TEST_TOKEN } from "./app.testkit.js";
+import {
+  FIXTURE_LLM_OPENAPI,
+  FIXTURE_OPENAPI,
+  type FixtureApp,
+  startFixtureApp,
+  TEST_TOKEN,
+} from "./app.testkit.js";
 import { DEFAULT_LATENCY_MS, deriveCases } from "./derive.js";
 import { parseOpenApi } from "./openapi.js";
 
@@ -198,6 +204,115 @@ describe("a bug the suite must catch", () => {
       expect(failed).toContain("api/createitem/invalid/wrong-type-name");
     } finally {
       await crashing.close();
+    }
+  });
+});
+
+describe("LLM endpoints: streaming and structured output", () => {
+  const llm = parseOpenApi(FIXTURE_LLM_OPENAPI, "llm.yaml");
+  const derived = deriveCases(llm, options);
+  const byId = (id: string) => derived.cases.find((item) => item.id === id) as QaCase;
+
+  it("derives a stream case and a structured-output case from the hints, as reads", () => {
+    const stream = byId("api/chatstream/stream");
+    expect(stream.effect).toBe("read");
+    expect(stream.steps[0]).toMatchObject({
+      request: { method: "POST", stream: "sse", safe: true },
+      timeout_ms: 60_000,
+      expect: [
+        { status: 200 },
+        { stream: expect.objectContaining({ terminal: "[DONE]", min_events: 3 }) },
+      ],
+    });
+
+    const structured = byId("api/chatstructured/structured");
+    expect(structured.steps[0]).toMatchObject({
+      samples: 8,
+      min_pass_rate: 0.7,
+      expect: [{ status: 200 }, { json: { path: "choices.0.message.content" } }],
+    });
+    expect(structured.expect).toEqual([]);
+    expect(structured.tags).toContain("sampled");
+  });
+
+  it("does not add a plain happy path on top of the stream case, and says nothing is missing", () => {
+    expect(derived.cases.some((item) => item.id === "api/chatstream/happy")).toBe(false);
+    expect(derived.uncovered).toEqual([]);
+  });
+
+  it("an undeclared POST is a write, with a note on how to say it only reads", () => {
+    const undeclared = parseOpenApi(
+      FIXTURE_LLM_OPENAPI.replace("        safe: true\n        stream:", "        stream:"),
+      "llm.yaml",
+    );
+    const stream = deriveCases(undeclared, options).cases.find(
+      (item) => item.id === "api/chatstream/stream",
+    ) as QaCase;
+    expect(stream.effect).toBe("write");
+    expect(stream.notes).toMatch(/x-portolan-qa.safe: true/);
+  });
+
+  it("an invalid stream hint is reported, not written into a broken case", () => {
+    const broken = parseOpenApi(
+      FIXTURE_LLM_OPENAPI.replace("min_events: 3", "min_events: lots"),
+      "llm.yaml",
+    );
+    const out = deriveCases(broken, options);
+    expect(out.cases.some((item) => item.id === "api/chatstream/stream")).toBe(false);
+    expect(out.uncovered).toContainEqual(
+      expect.objectContaining({ check: "stream", reason: expect.stringContaining("not valid") }),
+    );
+  });
+
+  const runLlm = async (app: FixtureApp): Promise<CaseResult[]> =>
+    (
+      await runCases({
+        baseUrl: app.baseUrl,
+        cases: derived.cases,
+        allowUnverified: true,
+        timeoutMs: 3_000,
+        env: { QA_ADMIN_TOKEN: TEST_TOKEN },
+        environment: {
+          name: "dev",
+          profile: "admin",
+          baseUrl: app.baseUrl,
+          origin: app.baseUrl,
+          writes: false,
+          auth: { type: "bearer", env: "QA_ADMIN_TOKEN" },
+        },
+      })
+    ).results;
+
+  it("the derived LLM suite passes against a correct API, on a read-only environment", async () => {
+    const results = await runLlm(app);
+    expect(
+      results
+        .filter((item) => item.status !== "pass")
+        .map((item) => `${item.case_id}: ${item.fail_reason}`),
+    ).toEqual([]);
+  });
+
+  it("and fails the stream case against a stream that never sends its terminal event", async () => {
+    const broken = await startFixtureApp({ streamBug: "no-terminal" });
+    try {
+      const failed = (await runLlm(broken))
+        .filter((item) => item.status === "fail")
+        .map((item) => item.case_id);
+      expect(failed).toEqual(["api/chatstream/stream"]);
+    } finally {
+      await broken.close();
+    }
+  });
+
+  it("a model that is wrong 1 time in 4 still meets the hinted 70% bar", async () => {
+    const flaky = await startFixtureApp({ flaky: true });
+    try {
+      const results = await runLlm(flaky);
+      expect(results.find((item) => item.case_id === "api/chatstructured/structured")?.status).toBe(
+        "pass",
+      );
+    } finally {
+      await flaky.close();
     }
   });
 });

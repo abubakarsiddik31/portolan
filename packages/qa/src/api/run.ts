@@ -11,9 +11,9 @@ import {
   type HttpStep,
   isHttpCheck,
   isHttpStep,
-  isMutating,
   type QaCase,
   type QaStep,
+  requestMutates,
 } from "../spec.js";
 import { authHeaders } from "./auth.js";
 import { describeResponse, evaluateHttpCheck } from "./checks.js";
@@ -38,8 +38,12 @@ type Exchange = {
     truncated: boolean;
     ms: number;
     ttfb_ms: number;
+    /** The first events of a stream, with when each arrived. */
+    events?: { name: string; data: string; at: number }[];
   };
 };
+
+const EVIDENCE_EVENTS = 200;
 
 /** Evidence keeps this much of a body. The runner never stores a whole response. */
 const EVIDENCE_BODY = 16_384;
@@ -105,7 +109,7 @@ export async function runHttpCase(
       const needsStatus = !hasStatusCheck(raw, spec, phase, index);
 
       try {
-        const response = await executeRequest({
+        const context: RequestContext = {
           step: raw,
           spec,
           input,
@@ -115,7 +119,11 @@ export async function runHttpCase(
           index,
           exchanges,
           requireSuccess: needsStatus,
-        });
+        };
+        const response =
+          raw.samples === undefined
+            ? await executeRequest(context)
+            : await executeSampled(context, raw.samples);
         if (phase === "step") last = response;
         events.push({
           at: now().toISOString(),
@@ -238,7 +246,7 @@ async function executeRequest(context: RequestContext): Promise<HttpResult> {
   const { step, spec, input, state, secrets } = context;
   const request = step.request;
   const method = request.method;
-  const mutating = isMutating(method);
+  const mutating = requestMutates(request);
 
   if (mutating && spec.effect === "read") {
     throw new QaError(
@@ -310,7 +318,9 @@ async function executeRequest(context: RequestContext): Promise<HttpResult> {
     url: url.toString(),
     headers,
     ...(body !== undefined ? { body } : {}),
-    timeoutMs: input.timeoutMs ?? 15_000,
+    timeoutMs: step.timeout_ms ?? input.timeoutMs ?? 15_000,
+    mutating,
+    ...(request.stream !== undefined ? { stream: request.stream } : {}),
   });
 
   context.exchanges.push({
@@ -324,6 +334,15 @@ async function executeRequest(context: RequestContext): Promise<HttpResult> {
       truncated: response.truncated || response.bodyText.length > EVIDENCE_BODY,
       ms: Math.round(response.ms),
       ttfb_ms: Math.round(response.ttfbMs),
+      ...(response.stream !== undefined
+        ? {
+            events: response.stream.events.slice(0, EVIDENCE_EVENTS).map((event) => ({
+              name: event.name,
+              data: event.data.slice(0, 500),
+              at: Math.round(event.at),
+            })),
+          }
+        : {}),
     },
   });
 
@@ -352,6 +371,49 @@ async function executeRequest(context: RequestContext): Promise<HttpResult> {
 
   saveValues(step, response, state, secrets, context.index);
   return response;
+}
+
+/**
+ * Send the same request `samples` times and judge the pass rate, for an endpoint
+ * whose output varies. A sample fails on a failed check or a timeout; anything that
+ * says the harness or the target is broken (a refused connection, missing
+ * credentials) ends the step at once, because more samples would not help.
+ */
+async function executeSampled(context: RequestContext, samples: number): Promise<HttpResult> {
+  const needed = context.step.min_pass_rate ?? 1;
+  const failures: { sample: number; reason: string; expected?: unknown; actual?: unknown }[] = [];
+  let last: HttpResult | undefined;
+
+  for (let sample = 1; sample <= samples; sample += 1) {
+    try {
+      last = await executeRequest(context);
+    } catch (error) {
+      const failed =
+        error instanceof Failure || (error instanceof QaError && error.code === "timeout");
+      if (!failed) throw error;
+      failures.push({
+        sample,
+        reason: error.message,
+        ...(error instanceof Failure ? { expected: error.expected, actual: error.actual } : {}),
+      });
+    }
+  }
+
+  const passed = samples - failures.length;
+  const rate = passed / samples;
+  if (last !== undefined && rate >= needed) return last;
+
+  const percent = (value: number): string => `${Math.round(value * 100)}%`;
+  throw new Failure(
+    "assertion_failed",
+    `${passed}/${samples} samples passed (${percent(rate)}), below the required ${percent(needed)}; ${failures
+      .slice(0, 3)
+      .map((item) => `sample ${item.sample}: ${item.reason}`)
+      .join("; ")}`,
+    context.index,
+    { min_pass_rate: needed },
+    { passed, samples, failures: failures.slice(0, 5) },
+  );
 }
 
 /**

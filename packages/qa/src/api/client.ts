@@ -1,6 +1,7 @@
 import { QaError } from "../errors.js";
 import type { HttpMethod } from "../spec.js";
 import { isMutating } from "../spec.js";
+import { consumeStream, type StreamMode, type StreamResult } from "./stream.js";
 
 /** A response body is read up to this many bytes; the rest is dropped. */
 export const MAX_BODY_BYTES = 1_048_576;
@@ -14,6 +15,8 @@ export type HttpResult = {
   json?: unknown;
   /** True when the body was longer than `MAX_BODY_BYTES`. */
   truncated: boolean;
+  /** The events, when the request asked to read a stream. */
+  stream?: StreamResult;
   /** Time until the response headers arrived. */
   ttfbMs: number;
   /** Time until the whole body was read. */
@@ -26,6 +29,10 @@ export type SendInput = {
   headers: Record<string, string>;
   body?: string;
   timeoutMs: number;
+  /** Read the response as events and keep when each arrived. */
+  stream?: StreamMode;
+  /** Whether the request may change server state. Defaults to the method's. */
+  mutating?: boolean;
   /** For tests. Defaults to the global `fetch`. */
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -46,7 +53,7 @@ export async function sendRequest(input: SendInput): Promise<HttpResult> {
   const now = input.now ?? (() => performance.now());
   const doFetch = input.fetchImpl ?? fetch;
   const started = now();
-  const mutating = isMutating(input.method);
+  const mutating = input.mutating ?? isMutating(input.method);
 
   let response: Response;
   try {
@@ -62,9 +69,17 @@ export async function sendRequest(input: SendInput): Promise<HttpResult> {
   }
 
   const ttfbMs = now() - started;
-  let body: { text: string; truncated: boolean };
+  let body: { text: string; truncated: boolean; stream?: StreamResult };
   try {
-    body = await readBody(response, input.method);
+    body =
+      input.stream !== undefined && input.method !== "HEAD" && response.body !== null
+        ? await consumeStream({
+            mode: input.stream,
+            chunks: response.body as unknown as AsyncIterable<Uint8Array>,
+            elapsed: () => now() - started,
+            maxBytes: MAX_BODY_BYTES,
+          })
+        : await readBody(response, input.method);
   } catch (error) {
     throw transportError(error, input, mutating);
   }
@@ -80,6 +95,7 @@ export async function sendRequest(input: SendInput): Promise<HttpResult> {
     bodyText: body.text,
     ...(json.ok ? { json: json.value } : {}),
     truncated: body.truncated,
+    ...(body.stream !== undefined ? { stream: body.stream } : {}),
     ttfbMs,
     ms: now() - started,
   };

@@ -32,11 +32,16 @@ export async function startFixtureApp(
     ignoreAuth?: boolean;
     /** POST /items crashes (500) on a name that is not a string. */
     crashOnBadType?: boolean;
+    /** How /chat/stream misbehaves. */
+    streamBug?: "no-terminal" | "error-event" | "stall" | "wrong-order" | "cut" | "bad-json";
+    /** Every 4th /chat/structured answer is not what the schema says. */
+    flaky?: boolean;
   } = {},
 ): Promise<FixtureApp> {
   const items = new Map<string, { id: string; name: string }>();
   const requests: FixtureApp["requests"] = [];
   let next = 1;
+  let structuredCalls = 0;
 
   const server: Server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -97,6 +102,32 @@ export async function startFixtureApp(
     }
 
     if (!authorized) return send(401, { error: "unauthorized" });
+
+    if (url.pathname.startsWith("/chat/") && method === "POST") {
+      const prompt = (parseObject(body) as { prompt?: unknown }).prompt;
+      if (typeof prompt !== "string" || prompt.length === 0) {
+        return send(400, { error: "prompt is required" });
+      }
+    }
+
+    if (url.pathname === "/chat/stream" && method === "POST") {
+      streamChat(response, options.streamBug);
+      return;
+    }
+
+    if (url.pathname === "/chat/structured" && method === "POST") {
+      structuredCalls += 1;
+      const bad = options.flaky === true && structuredCalls % 4 === 0;
+      const content = bad ? "Sure! Here is the weather: sunny" : '{"city":"Paris","temp":21}';
+      return send(200, { choices: [{ message: { role: "assistant", content } }] });
+    }
+
+    if (url.pathname === "/ndjson" && method === "GET") {
+      response.writeHead(200, { "content-type": "application/x-ndjson" });
+      response.write('{"n":1}\n{"n":2}\n');
+      setTimeout(() => response.end('{"n":3}\n{"done":true}'), 5);
+      return;
+    }
 
     if (method === "GET" && url.pathname === "/me") return send(200, { id: "u1", name: "Admin" });
 
@@ -316,3 +347,141 @@ function parseObject(body: string): { name?: unknown } {
     return {};
   }
 }
+
+const DELTAS = ['{"city":', '"Paris",', '"temp":21}'];
+
+/** An SSE chat reply: start, deltas that add up to JSON, done, then `[DONE]`. */
+function streamChat(response: ServerResponse, bug: string | undefined): void {
+  response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+
+  const event = (name: string, data: unknown): string =>
+    `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+  const delta = (text: string): string =>
+    event("delta", { choices: [{ delta: { content: text } }] });
+
+  const frames: Array<{ wait: number; text: string; split?: boolean }> = [];
+  const start = { wait: 5, text: event("start", { id: "r1" }), split: true };
+
+  if (bug === "wrong-order") frames.push({ wait: 5, text: delta(DELTAS[0] as string) }, start);
+  else frames.push(start, { wait: 5, text: delta(DELTAS[0] as string) });
+
+  if (bug === "error-event") {
+    frames.push({ wait: 5, text: event("error", { error: "upstream failed" }) });
+  } else {
+    frames.push({ wait: bug === "stall" ? 400 : 5, text: delta(DELTAS[1] as string) });
+    frames.push({ wait: 5, text: delta(bug === "bad-json" ? "oops" : (DELTAS[2] as string)) });
+    if (bug !== "no-terminal") {
+      frames.push({ wait: 5, text: event("done", { finish_reason: "stop" }) });
+      frames.push({ wait: 5, text: "data: [DONE]\n\n" });
+    }
+  }
+
+  const play = (index: number): void => {
+    const frame = frames[index];
+    if (frame === undefined) {
+      response.end();
+      return;
+    }
+    setTimeout(() => {
+      if (bug === "cut" && index === 2) {
+        response.destroy();
+        return;
+      }
+      if (frame.split === true) {
+        // Split inside the event name, so a parser has to buffer across chunks.
+        response.write(frame.text.slice(0, 8));
+        setTimeout(() => {
+          response.write(frame.text.slice(8));
+          play(index + 1);
+        }, 5);
+        return;
+      }
+      response.write(frame.text);
+      play(index + 1);
+    }, frame.wait);
+  };
+  play(0);
+}
+
+/** An LLM-style API as OpenAPI, with the hints a team adds for streaming and structured output. */
+export const FIXTURE_LLM_OPENAPI = `openapi: 3.1.0
+info:
+  title: Fixture LLM API
+  version: 1.0.0
+security:
+  - bearerAuth: []
+paths:
+  /chat/stream:
+    post:
+      operationId: chatStream
+      x-portolan-qa:
+        safe: true
+        stream:
+          min_events: 3
+          event_order: [start, "delta+", done]
+          terminal: "[DONE]"
+          no_error_event: true
+          ttfb_ms: 1500
+          assemble:
+            path: choices.0.delta.content
+            json_schema:
+              type: object
+              required: [city, temp]
+              properties:
+                city: { type: string }
+                temp: { type: number }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt]
+              properties:
+                prompt: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: a server-sent event stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+  /chat/structured:
+    post:
+      operationId: chatStructured
+      x-portolan-qa:
+        safe: true
+        samples: 8
+        min_pass_rate: 0.7
+        structured:
+          path: choices.0.message.content
+          schema:
+            type: object
+            required: [city, temp]
+            properties:
+              city: { type: string }
+              temp: { type: number }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt]
+              properties:
+                prompt: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [choices]
+                properties:
+                  choices: { type: array, items: { type: object } }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+`;

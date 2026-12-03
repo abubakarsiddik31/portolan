@@ -1,9 +1,9 @@
-import { Ajv2020 } from "ajv/dist/2020.js";
-
 import type { CheckOutcome } from "../checks.js";
 import type { HttpCheck } from "../spec.js";
 import type { HttpResult } from "./client.js";
-import { getPath, hasJsonType, jsonType } from "./json.js";
+import { getPath, hasJsonType, jsonType, parseJsonValue } from "./json.js";
+import { evaluateStreamCheck } from "./stream.js";
+import { validateAgainst } from "./validate.js";
 
 const SNIPPET = 300;
 
@@ -16,33 +16,13 @@ export function describeResponse(response: HttpResult): { status: number; body: 
   };
 }
 
-const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
-
-type Validator = ReturnType<typeof ajv.compile>;
-const compiled = new Map<string, Validator>();
-const COMPILED_LIMIT = 200;
-
-/** Compile once per distinct schema. Ajv caches by object identity, which would grow without bound here. */
-function compileSchema(schema: Record<string, unknown>): Validator {
-  const key = JSON.stringify(schema);
-  const known = compiled.get(key);
-  if (known !== undefined) return known;
-
-  const validate = ajv.compile(schema);
-  if (compiled.size >= COMPILED_LIMIT) {
-    const oldest = compiled.keys().next().value;
-    if (oldest !== undefined) compiled.delete(oldest);
-  }
-  compiled.set(key, validate);
-  return validate;
-}
-
 /** Evaluate one check against a response. Nothing here touches the network. */
 export function evaluateHttpCheck(check: HttpCheck, response: HttpResult): CheckOutcome {
   if ("status" in check) return statusCheck(check.status, response);
   if ("latency_ms" in check) return latencyCheck(check.latency_ms, response);
   if ("header" in check) return headerCheck(check.header, response);
   if ("schema" in check) return schemaCheck(check.schema, response);
+  if ("stream" in check) return evaluateStreamCheck(check.stream, response);
   return jsonCheck(check.json, response);
 }
 
@@ -132,30 +112,16 @@ function schemaCheck(schema: Record<string, unknown>, response: HttpResult): Che
     };
   }
 
-  // A draft-07 `$schema` would make Ajv 2020 refuse the schema; the keywords
-  // used here mean the same in both.
-  const { $schema: _ignored, ...rest } = schema;
+  const result = validateAgainst(schema, response.json);
+  if (result.ok) return { ok: true };
 
-  let validate: Validator;
-  try {
-    validate = compileSchema(rest);
-  } catch (error) {
-    return { ok: false, message: `the schema is not valid: ${(error as Error).message}` };
-  }
-
-  if (validate(response.json)) return { ok: true };
-
-  const issues = (validate.errors ?? []).slice(0, 5).map((issue) => ({
-    path: issue.instancePath === "" ? "$" : issue.instancePath,
-    message: issue.message ?? "invalid",
-  }));
   return {
     ok: false,
-    message: `body does not conform to the schema: ${issues
+    message: `body does not conform to the schema: ${result.issues
       .map((issue) => `${issue.path} ${issue.message}`)
       .join("; ")}`,
     expected: "a body that conforms to the schema",
-    actual: issues,
+    actual: result.issues,
   };
 }
 
@@ -166,6 +132,7 @@ function jsonCheck(
     exists?: boolean | undefined;
     matches?: string | undefined;
     type?: string | undefined;
+    schema?: Record<string, unknown> | undefined;
   },
   response: HttpResult,
 ): CheckOutcome {
@@ -190,7 +157,10 @@ function jsonCheck(
 
   // Everything below needs the value to be there.
   const needsValue =
-    Object.hasOwn(check, "equals") || check.matches !== undefined || check.type !== undefined;
+    Object.hasOwn(check, "equals") ||
+    check.matches !== undefined ||
+    check.type !== undefined ||
+    check.schema !== undefined;
   if (!found.found) {
     return needsValue
       ? { ok: false, message: `${check.path} is missing`, expected: check }
@@ -223,6 +193,29 @@ function jsonCheck(
         message: `${check.path} ${show(value)} did not match ${check.matches}`,
         expected: check.matches,
         actual: value,
+      };
+    }
+  }
+
+  if (check.schema !== undefined) {
+    const parsed = parseJsonValue(found.value);
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        message: `${check.path} is text that is not valid JSON: ${parsed.reason}`,
+        expected: "a JSON value that conforms to the schema",
+        actual: typeof found.value === "string" ? found.value.slice(0, SNIPPET) : found.value,
+      };
+    }
+    const result = validateAgainst(check.schema, parsed.value);
+    if (!result.ok) {
+      return {
+        ok: false,
+        message: `${check.path} does not conform to the schema: ${result.issues
+          .map((issue) => `${issue.path} ${issue.message}`)
+          .join("; ")}`,
+        expected: "a value that conforms to the schema",
+        actual: result.issues,
       };
     }
   }

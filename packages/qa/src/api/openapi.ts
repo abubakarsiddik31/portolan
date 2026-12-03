@@ -33,6 +33,15 @@ export type ApiSecurity =
 /** Hints a team writes into the spec as `x-portolan-qa`, on an operation. */
 export type OperationHints = {
   skip?: string;
+  /** A POST that does not change state (a completion, a search): runs on a read-only environment. */
+  safe?: boolean;
+  /** Send the request this many times and judge the pass rate. For output that varies. */
+  samples?: number;
+  min_pass_rate?: number;
+  /** Checks on a streamed response; see the stream check in a case. */
+  stream?: Record<string, unknown>;
+  /** The response holds JSON as text at `path`; it must conform to `schema`. */
+  structured?: { path: string; schema: JsonSchema };
   /** Values for a request the spec cannot generate: ids that exist, a known account. */
   request?: {
     path?: Record<string, unknown>;
@@ -55,6 +64,8 @@ export type ApiOperation = {
   secured: boolean;
   security: ApiSecurity[];
   deprecated: boolean;
+  /** Set when a documented success response is an event stream. */
+  streaming?: "sse" | "ndjson";
   hints: OperationHints;
   /** A hash of this operation's definition, so a change shows up in a diff. */
   sha: string;
@@ -225,10 +236,21 @@ function buildOperation(input: {
     secured,
     security,
     deprecated: op.deprecated === true,
+    ...(streamingOf(responses) !== undefined ? { streaming: streamingOf(responses) } : {}),
     hints: input.hints,
   };
 
   return { ...operation, sha: sha256(JSON.stringify(operation)) };
+}
+
+function streamingOf(responses: ApiResponse[]): "sse" | "ndjson" | undefined {
+  for (const response of responses.filter((item) => /^2/.test(item.status))) {
+    for (const type of response.contentTypes) {
+      if (/^text\/event-stream/i.test(type)) return "sse";
+      if (/^application\/(x-ndjson|jsonl|x-jsonlines|ndjson)/i.test(type)) return "ndjson";
+    }
+  }
+  return undefined;
 }
 
 function readBody(op: Record<string, unknown>, resolver: Resolver): ApiOperation["body"] {
@@ -315,8 +337,17 @@ function readHints(raw: unknown): OperationHints {
   const hints = asRecord(raw);
   const request = asRecord(hints.request);
 
+  const structured = asRecord(hints.structured);
+
   return {
     ...(typeof hints.skip === "string" ? { skip: hints.skip } : {}),
+    ...(hints.safe === true ? { safe: true } : {}),
+    ...(typeof hints.samples === "number" ? { samples: hints.samples } : {}),
+    ...(typeof hints.min_pass_rate === "number" ? { min_pass_rate: hints.min_pass_rate } : {}),
+    ...(isRecord(hints.stream) ? { stream: hints.stream } : {}),
+    ...(typeof structured.path === "string" && isRecord(structured.schema)
+      ? { structured: { path: structured.path, schema: structured.schema } }
+      : {}),
     ...(Object.keys(request).length > 0
       ? {
           request: {

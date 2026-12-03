@@ -1,15 +1,15 @@
 import {
   type HttpCheck,
-  type HttpMethod,
   type HttpStep,
-  isMutating,
   type QaCase,
+  requestMutates,
+  StreamCheckSchema,
 } from "../spec.js";
 import { generateValid, mutations, UNIQ } from "./data.js";
 import type { ApiOperation, ApiParam, ApiResponse, ApiSpec, JsonSchema } from "./openapi.js";
 
 /** The kinds of check the default suite makes, named after what they catch. */
-export const CHECK_CLASSES = ["happy", "invalid", "auth"] as const;
+export const CHECK_CLASSES = ["happy", "invalid", "auth", "stream", "structured"] as const;
 export type CheckClass = (typeof CHECK_CLASSES)[number];
 
 export type Uncovered = {
@@ -81,6 +81,8 @@ export function deriveCases(spec: ApiSpec, options: DeriveOptions): Derived {
     deriveHappy(spec, op, options, cases, miss);
     deriveInvalid(spec, op, options, cases, miss);
     deriveAuth(spec, op, options, cases, miss);
+    deriveStream(op, options, cases, miss);
+    deriveStructured(op, options, cases, miss);
   }
 
   return { cases, uncovered };
@@ -93,6 +95,9 @@ function deriveHappy(
   cases: QaCase[],
   miss: (check: string, reason: string) => void,
 ): void {
+  // The stream check reads the whole response; a plain happy path would only repeat it.
+  if (op.streaming !== undefined) return;
+
   const built = buildParts(op, { seededOnly: true });
   if (!built.ok) {
     miss("happy", built.reason);
@@ -110,14 +115,14 @@ function deriveHappy(
   }
 
   const expect = happyChecks(op, options);
-  const mutating = isMutating(op.method);
+  const mutating = mutates(op);
 
   cases.push(
     makeCase(op, options, {
       check: "happy",
       suffix: "happy",
       title: `${label(op)}: a valid request is accepted and the response matches the spec`,
-      steps: [{ request: requestOf(op.method, built.parts) }],
+      steps: [{ request: requestOf(op, built.parts) }],
       expect,
       notes: mutating
         ? "Creates or changes data. Nothing here removes it: add a teardown, or let the lifecycle case own the cleanup."
@@ -195,10 +200,10 @@ function deriveInvalid(
         check: "invalid",
         suffix: `invalid/${slug(item.name)}`,
         title: `${label(op)}: rejects invalid input (${item.reason})`,
-        steps: [{ request: requestOf(op.method, item.parts) }],
+        steps: [{ request: requestOf(op, item.parts) }],
         expect: [{ status: "4xx" }],
         tags: [],
-        notes: isMutating(op.method)
+        notes: mutates(op)
           ? "If the API wrongly accepts this request it may create or change data."
           : undefined,
       }),
@@ -227,7 +232,7 @@ function deriveAuth(
       check: "auth",
       suffix: "auth/none",
       title: `${label(op)}: refuses a request with no credentials`,
-      steps: [{ request: { ...requestOf(op.method, built.parts), auth: "none" } }],
+      steps: [{ request: { ...requestOf(op, built.parts), auth: "none" } }],
       expect: [{ status: [401, 403] }],
       tags: [],
     }),
@@ -247,7 +252,7 @@ function deriveAuth(
       steps: [
         {
           request: {
-            ...requestOf(op.method, {
+            ...requestOf(op, {
               ...built.parts,
               headers: { ...built.parts.headers, ...forged },
             }),
@@ -267,6 +272,123 @@ function credentialField(op: ApiOperation): string | undefined {
   const properties = op.body?.schema.properties;
   if (properties === null || typeof properties !== "object") return undefined;
   return Object.keys(properties).find((name) => CREDENTIAL_FIELD.test(name));
+}
+
+/** Slow models: a stream or a completion may take far longer than a CRUD call. */
+const MODEL_TIMEOUT_MS = 60_000;
+
+function deriveStream(
+  op: ApiOperation,
+  options: DeriveOptions,
+  cases: QaCase[],
+  miss: (check: string, reason: string) => void,
+): void {
+  const mode = op.streaming ?? (op.hints.stream !== undefined ? "sse" : undefined);
+  if (mode === undefined) return;
+
+  const built = buildParts(op, { seededOnly: true });
+  if (!built.ok) {
+    miss("stream", built.reason);
+    return;
+  }
+
+  const parsed = StreamCheckSchema.safeParse({
+    min_events: 1,
+    no_error_event: true,
+    ...(op.hints.stream ?? {}),
+  });
+  if (!parsed.success) {
+    miss(
+      "stream",
+      `x-portolan-qa.stream is not valid: ${parsed.error.issues.map((issue) => `${issue.path.join(".")} ${issue.message}`).join("; ")}`,
+    );
+    return;
+  }
+
+  const success = op.responses.filter((response) => /^2/.test(response.status));
+  const sampled = op.hints.samples !== undefined;
+  const checks: HttpCheck[] = [{ status: statusOf(success) }, { stream: parsed.data }];
+
+  cases.push(
+    makeCase(op, options, {
+      check: "stream",
+      suffix: "stream",
+      title: `${label(op)}: the event stream is well-formed and ends cleanly`,
+      steps: [
+        {
+          request: requestOf(op, built.parts, { stream: mode }),
+          timeout_ms: MODEL_TIMEOUT_MS,
+          expect: checks,
+          ...samplingOf(op),
+        },
+      ],
+      // A sampled step keeps its checks on the step, so they run on every sample.
+      expect: [],
+      tags: sampled ? ["sampled"] : [],
+      notes: undeclaredPost(op),
+    }),
+  );
+}
+
+function deriveStructured(
+  op: ApiOperation,
+  options: DeriveOptions,
+  cases: QaCase[],
+  miss: (check: string, reason: string) => void,
+): void {
+  const structured = op.hints.structured;
+  if (structured === undefined) return;
+  if (op.streaming !== undefined) {
+    miss(
+      "structured",
+      "this operation streams: put the schema in x-portolan-qa.stream.assemble.json_schema",
+    );
+    return;
+  }
+
+  const built = buildParts(op, { seededOnly: true });
+  if (!built.ok) {
+    miss("structured", built.reason);
+    return;
+  }
+
+  const success = op.responses.filter((response) => /^2/.test(response.status));
+
+  cases.push(
+    makeCase(op, options, {
+      check: "structured",
+      suffix: "structured",
+      title: `${label(op)}: the structured output at ${structured.path} conforms to its schema`,
+      steps: [
+        {
+          request: requestOf(op, built.parts),
+          timeout_ms: MODEL_TIMEOUT_MS,
+          expect: [
+            { status: statusOf(success) },
+            { json: { path: structured.path, schema: structured.schema } },
+          ],
+          ...samplingOf(op),
+        },
+      ],
+      expect: [],
+      tags: op.hints.samples !== undefined ? ["sampled"] : [],
+      notes: undeclaredPost(op),
+    }),
+  );
+}
+
+function samplingOf(op: ApiOperation): { samples?: number; min_pass_rate?: number } {
+  return {
+    ...(op.hints.samples !== undefined ? { samples: op.hints.samples } : {}),
+    ...(op.hints.min_pass_rate !== undefined ? { min_pass_rate: op.hints.min_pass_rate } : {}),
+  };
+}
+
+/** A POST is a write unless the spec says it is not; say so where it matters. */
+function undeclaredPost(op: ApiOperation): string | undefined {
+  return op.method === "POST" && op.hints.safe !== true
+    ? "This POST counts as a write, so it needs an environment with writes on. If it only reads (a completion, a search), set x-portolan-qa.safe: true in the spec."
+    : undefined;
 }
 
 function forgedCredential(op: ApiOperation): Record<string, string> | undefined {
@@ -319,7 +441,7 @@ function statusOf(success: ApiResponse[]): number | number[] | string {
  * because inventing an id would test a 404, not the operation.
  */
 function buildParts(op: ApiOperation, options: { seededOnly: boolean }): Built {
-  const mutating = isMutating(op.method);
+  const mutating = mutates(op);
   const hints = op.hints.request ?? {};
   let path = op.path;
 
@@ -412,7 +534,16 @@ function withParam(parts: Parts, param: ApiParam, value: unknown): Parts {
     : { ...parts, headers: { ...parts.headers, [param.name]: String(value) } };
 }
 
-function requestOf(method: HttpMethod, parts: Parts): HttpStep["request"] {
+function mutates(op: ApiOperation): boolean {
+  return requestMutates({ method: op.method, safe: op.hints.safe === true });
+}
+
+function requestOf(
+  op: ApiOperation,
+  parts: Parts,
+  extra: { stream?: "sse" | "ndjson" } = {},
+): HttpStep["request"] {
+  const method = op.method;
   const query = Object.fromEntries(
     Object.entries(parts.query).map(([key, value]) => [key, scalarOrList(value)]),
   );
@@ -424,6 +555,8 @@ function requestOf(method: HttpMethod, parts: Parts): HttpStep["request"] {
     ...(Object.keys(parts.headers).length > 0 ? { headers: parts.headers } : {}),
     ...(parts.body !== undefined ? { body: parts.body } : {}),
     ...(parts.form !== undefined ? { form: parts.form } : {}),
+    ...(op.hints.safe === true && method === "POST" ? { safe: true } : {}),
+    ...(extra.stream !== undefined ? { stream: extra.stream } : {}),
   };
 }
 
@@ -446,7 +579,7 @@ type CaseInput = {
 };
 
 function makeCase(op: ApiOperation, options: DeriveOptions, input: CaseInput): QaCase {
-  const mutating = isMutating(op.method);
+  const mutating = mutates(op);
 
   return {
     schema: 1,

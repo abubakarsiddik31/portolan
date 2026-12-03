@@ -467,7 +467,10 @@ export function apiCoverage(
 }
 
 function applicable(op: ApiOperation, check: string): boolean {
+  if (check === "happy") return op.streaming === undefined;
   if (check === "auth") return op.secured;
+  if (check === "stream") return op.streaming !== undefined || op.hints.stream !== undefined;
+  if (check === "structured") return op.hints.structured !== undefined;
   if (check === "invalid") {
     return op.body !== undefined || op.params.some((param) => param.in !== "path");
   }

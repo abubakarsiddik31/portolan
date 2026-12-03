@@ -44,3 +44,21 @@ export function hasJsonType(value: unknown, type: string): boolean {
   const actual = jsonType(value);
   return actual === type || (type === "number" && actual === "integer");
 }
+
+/**
+ * A model often returns JSON as a string, sometimes inside a markdown fence. The
+ * value is parsed as JSON; a fence around it is stripped, because the content is
+ * what is under test and not whether the model added a wrapper.
+ */
+export function parseJsonValue(
+  value: unknown,
+): { ok: true; value: unknown } | { ok: false; reason: string } {
+  if (typeof value !== "string") return { ok: true, value };
+
+  const fenced = /^\s*```(?:json)?\s*\n([\s\S]*?)\n```\s*$/i.exec(value);
+  try {
+    return { ok: true, value: JSON.parse(fenced?.[1] ?? value) };
+  } catch (error) {
+    return { ok: false, reason: (error as Error).message };
+  }
+}

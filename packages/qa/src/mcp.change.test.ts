@@ -233,7 +233,7 @@ describe("change QA over MCP", () => {
     // generate cases for this change only
     const generated = await call("qa_api_generate", { for_change: "items-api" });
     expect(generated.ok).toBe(true);
-    expect((generated.result?.written as string[]).length).toBeGreaterThan(0);
+    expect((generated.result?.written as string[] | undefined)?.length).toBeGreaterThan(0);
     expect(service.list().length).toBeGreaterThan(0);
     expect((await call("qa_api_generate", { operations: ["nope"] })).error?.code).toBe("not_found");
 

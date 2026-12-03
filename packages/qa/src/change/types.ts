@@ -49,6 +49,18 @@ export const WaiverSchema = z
   })
   .strict();
 
+/** The check classes of the API suite; a condition names one so a run can be linked to it. */
+export const CHECK_CLASS_NAMES = [
+  "happy",
+  "invalid",
+  "auth",
+  "stream",
+  "structured",
+  "lifecycle",
+  "idempotency",
+  "authz",
+] as const;
+
 export const ConditionSchema = z
   .object({
     id: z.string().min(1),
@@ -57,6 +69,9 @@ export const ConditionSchema = z
     risk: z.enum(LEVELS),
     source: z.enum(["criterion", "diff", "guideline", "agent"]),
     criterion: z.string().min(1).optional(),
+    /** The API operation this tests, and the check class that tests it. */
+    operation: z.string().min(1).optional(),
+    class: z.enum(CHECK_CLASS_NAMES).optional(),
     /** `blocked`: cannot be run yet (no environment, no data). `planned` is the default. */
     status: z.enum(["planned", "blocked"]),
     note: shortText.optional(),
@@ -136,6 +151,16 @@ export const RecordSchema = z
       .object({
         base: z.string().optional(),
         files: z.array(z.string()),
+        /** API operations the change adds, changes or removes, from the spec. */
+        operations: z
+          .object({
+            source: z.enum(["git", "state"]),
+            added: z.array(z.string()),
+            changed: z.array(z.string()),
+            removed: z.array(z.string()),
+          })
+          .strict()
+          .optional(),
       })
       .strict(),
     criteria: z.array(CriterionSchema),

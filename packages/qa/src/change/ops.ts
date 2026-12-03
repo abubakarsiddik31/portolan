@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { QaError } from "../errors.js";
-import { LEVELS, type QaRecord, TECHNIQUES } from "./types.js";
+import { CHECK_CLASS_NAMES, LEVELS, type QaRecord, TECHNIQUES } from "./types.js";
 
 const text = z.string().trim().min(1).max(2_000);
 const id = z.string().min(1);
@@ -31,6 +31,8 @@ export const OpSchema = z.discriminatedUnion("op", [
       risk: z.enum(LEVELS),
       criterion: id.optional(),
       source: z.enum(["criterion", "diff", "guideline", "agent"]).optional(),
+      operation: id.optional(),
+      class: z.enum(CHECK_CLASS_NAMES).optional(),
     })
     .strict(),
   z
@@ -41,6 +43,8 @@ export const OpSchema = z.discriminatedUnion("op", [
       /** `blocked` with a note, or `planned` to unblock. */
       status: z.enum(["planned", "blocked"]).optional(),
       note: text.optional(),
+      /** Attach the condition to an acceptance criterion it tests. */
+      criterion: id.optional(),
       /** A reason to skip this condition. It is listed in the verdict and never hidden. */
       waive: z.string().trim().min(10).max(1_000).optional(),
       unwaive: z.boolean().optional(),
@@ -52,6 +56,12 @@ export const OpSchema = z.discriminatedUnion("op", [
       run_id: id,
       case_id: id,
       conditions: ids,
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("check.run"),
+      run_id: id,
     })
     .strict(),
   z
@@ -99,8 +109,13 @@ export type Op = z.infer<typeof OpSchema>;
 /** What a store lookup says about one case in one run. */
 export type CaseLookup = { status: "pass" | "fail" | "error" | "skip"; summary: string };
 
+/** One case result in a run, with the case's tags (`op:<id>`, `api:<class>`). */
+export type RunLookup = Array<CaseLookup & { case_id: string; tags: string[] }>;
+
 export type ApplyContext = {
   now: () => string;
+  /** Every case result in a run. Undefined when the run does not exist. */
+  lookupRun?: (runId: string) => RunLookup | undefined;
   /** Read one case result from a run. Undefined when the run or the case does not exist. */
   lookupCase: (runId: string, caseId: string) => CaseLookup | undefined;
   /** By whom a waiver is recorded. */
@@ -122,9 +137,10 @@ export function applyOps(
   input: QaRecord,
   ops: Op[],
   context: ApplyContext,
-): { record: QaRecord; created: string[] } {
+): { record: QaRecord; created: string[]; notes: string[] } {
   const record = structuredClone(input) as QaRecord;
   const created: string[] = [];
+  const notes: string[] = [];
   const at = context.now();
 
   const condition = (conditionId: string) =>
@@ -169,6 +185,8 @@ export function applyOps(
           risk: op.risk,
           source: op.source ?? (op.criterion === undefined ? "agent" : "criterion"),
           ...(op.criterion !== undefined ? { criterion: op.criterion } : {}),
+          ...(op.operation !== undefined ? { operation: op.operation } : {}),
+          ...(op.class !== undefined ? { class: op.class } : {}),
           status: "planned" as const,
         };
         record.conditions.push(added);
@@ -178,6 +196,11 @@ export function applyOps(
       case "condition.set": {
         const target = condition(op.id);
         if (op.risk !== undefined) target.risk = op.risk;
+        if (op.criterion !== undefined) {
+          if (!record.criteria.some((k) => k.id === op.criterion))
+            bad(`no criterion "${op.criterion}"`);
+          target.criterion = op.criterion;
+        }
         if (op.status !== undefined) {
           if (op.status === "blocked" && op.note === undefined) {
             bad("a blocked condition needs a note saying what blocks it");
@@ -187,6 +210,50 @@ export function applyOps(
         if (op.note !== undefined) target.note = op.note.slice(0, 300);
         if (op.waive !== undefined) target.waiver = { reason: op.waive, by: context.by, at };
         if (op.unwaive === true) delete target.waiver;
+        break;
+      }
+      case "check.run": {
+        const before = created.length;
+        const rows = context.lookupRun?.(op.run_id);
+        if (rows === undefined) {
+          bad(
+            `no run "${op.run_id}"`,
+            "run it with qa_run first, then pass the run id it returned",
+          );
+        }
+        const unlinked: string[] = [];
+        for (const row of rows as RunLookup) {
+          const operations = row.tags.filter((t) => t.startsWith("op:")).map((t) => t.slice(3));
+          const klass = row.tags.find((t) => t.startsWith("api:"))?.slice(4);
+          const matched = record.conditions.filter(
+            (item) =>
+              item.operation !== undefined &&
+              operations.includes(item.operation) &&
+              (item.class === undefined || item.class === klass),
+          );
+          if (matched.length === 0) {
+            unlinked.push(row.case_id);
+            continue;
+          }
+          const added = {
+            id: nextId("x", record.checks),
+            kind: "case" as const,
+            ref: `${op.run_id}/${row.case_id}`,
+            status: row.status,
+            conditions: matched.map((item) => item.id),
+            summary: row.summary.slice(0, 1_000),
+            at,
+          };
+          record.checks.push(added);
+          created.push(added.id);
+        }
+        const linked = created.length - before;
+        notes.push(`linked ${linked} case result(s) to conditions by operation and check class`);
+        if (unlinked.length > 0) {
+          notes.push(
+            `${unlinked.length} result(s) matched no condition: ${unlinked.slice(0, 5).join(", ")}${unlinked.length > 5 ? "..." : ""}`,
+          );
+        }
         break;
       }
       case "check.case":
@@ -306,5 +373,5 @@ export function applyOps(
     }
   }
 
-  return { record, created };
+  return { record, created, notes };
 }

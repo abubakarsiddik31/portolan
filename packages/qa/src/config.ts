@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { LEGACY_CONFIG, PORTOLAN_DIR } from "@abubakarsiddiik/protocol";
 
 import { parseEnvironments, type QaEnvironment } from "./environments.js";
+import { parseTools, type QaTool } from "./tools-config.js";
 
 export type EvidenceMode = "failures" | "all" | "none";
 
@@ -42,6 +43,8 @@ export type QaConfig = {
   chrome?: string;
   /** Named targets from the top-level `environments` block. */
   environments: Record<string, QaEnvironment>;
+  /** External test tools an agent may run by name (`qa.tools`). */
+  tools: Record<string, QaTool>;
 };
 
 type QaDefaults = Omit<QaConfig, "root">;
@@ -73,6 +76,7 @@ const SHARED_QA_DEFAULTS: Omit<
   screenshot: false,
   redact: ["password", "token", "secret", "authorization", "cookie"],
   environments: {},
+  tools: {},
 };
 
 /** Defaults for `.portolan/config.json`; paths are relative to the project root. */
@@ -279,6 +283,8 @@ export function mergeQaConfig(
     }
     result.redact = raw.redact as string[];
   }
+
+  result.tools = parseTools(raw.tools, source);
 
   if (raw.chrome !== undefined) {
     if (typeof raw.chrome !== "string" || raw.chrome.length === 0) {

@@ -164,6 +164,7 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
       case "plan": {
         const selection: Selection = {
           changed: true,
+          ...(stringFlag(args, "base") !== undefined ? { baseRef: stringFlag(args, "base") } : {}),
           ...(numberFlag(args, "max") !== undefined ? { max: numberFlag(args, "max") } : {}),
           ...(booleanFlag(args, "include-quarantined") ? { includeQuarantined: true } : {}),
         };

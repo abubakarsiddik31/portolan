@@ -59,6 +59,8 @@ export type Selection = {
   ids?: string[];
   tags?: string[];
   changed?: boolean;
+  /** Compare the diff with this ref instead of the configured base. */
+  baseRef?: string;
   includeQuarantined?: boolean;
   max?: number;
 };
@@ -443,7 +445,7 @@ export class QaService {
           tags: row.tags,
           touches: row.touches,
         })),
-        changedFiles: gitChangedFiles(this.config.root, this.config.baseRef),
+        changedFiles: gitChangedFiles(this.config.root, selection.baseRef ?? this.config.baseRef),
         max: selection.max ?? this.config.maxCases,
         includeQuarantined: selection.includeQuarantined ?? false,
       });

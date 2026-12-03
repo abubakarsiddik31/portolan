@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 
 import { PORTOLAN_DIR } from "@abubakarsiddiik/protocol";
 
+import { QA_API_SKILL } from "./api/skill.js";
 import {
   DEFAULT_QA_CONFIG,
   LEGACY_QA_CONFIG_FILE,
@@ -31,6 +32,8 @@ export type QaInitOptions = {
   force?: boolean;
   /** Write or merge `.mcp.json` instead of only printing the snippet. */
   mcp?: boolean;
+  /** Also install the skill for testing a backend from an OpenAPI spec. */
+  apiSkill?: boolean;
   /** How a harness should spawn the QA server. Defaults to the npx fallback. */
   mcpCommand?: QaMcpCommand;
 };
@@ -131,6 +134,9 @@ export function qaInit(options: QaInitOptions = {}): QaInitResult {
 
   const skillPath = join(root, PORTOLAN_DIR, "skills", "portolan-qa", "SKILL.md");
   write(skillPath, QA_SKILL);
+  if (options.apiSkill === true) {
+    write(join(root, PORTOLAN_DIR, "skills", "portolan-qa-api", "SKILL.md"), QA_API_SKILL);
+  }
 
   const harnesses = detectHarnesses(root);
 

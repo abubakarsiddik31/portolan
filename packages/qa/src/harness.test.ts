@@ -123,3 +123,25 @@ describe("detectHarnesses", () => {
     ]);
   });
 });
+
+describe("qaInit apiSkill", () => {
+  it("installs the API skill only when asked, and it is a valid skill", () => {
+    const plain = mkdtempSync(join(tmpdir(), "portolan-qa-init-"));
+    qaInit({ root: plain, mcpCommand: QA_MCP_CLI });
+    expect(existsSync(join(plain, ".portolan", "skills", "portolan-qa-api"))).toBe(false);
+
+    const root = mkdtempSync(join(tmpdir(), "portolan-qa-init-"));
+    qaInit({ root, mcpCommand: QA_MCP_CLI, apiSkill: true });
+    const skill = readFileSync(
+      join(root, ".portolan", "skills", "portolan-qa-api", "SKILL.md"),
+      "utf8",
+    );
+    expect(skill).toMatch(/^---\nname: portolan-qa-api\ndescription: .+\n---\n/);
+    for (const tool of ["qa_api_import", "qa_api_plan", "qa_api_generate", "qa_api_coverage"]) {
+      expect(skill).toContain(tool);
+    }
+    // It must never teach the agent to handle a credential or weaken a case.
+    expect(skill).toMatch(/never see or type a credential/);
+    expect(skill).toMatch(/Never point a write at production/);
+  });
+});

@@ -621,6 +621,65 @@ missing evidence.
 
 ---
 
+## ADR-011 — QA gains an HTTP mode and adopts the Schemathesis check catalog
+
+**Status:** Accepted, 2026-12-03
+**Deciders:** Abubakar Siddik
+**Related:** ADR-010; [QA.md](./QA.md) §9.5
+
+### Context
+
+QA ran only in a browser. A backend with no UI, or a UI-less change to an API,
+could not be tested, and the one HTTP path (a map op's `fetch`) treated any
+non-2xx as failure. The target user, a developer or QA engineer testing an
+app in their own repo, has a backend in any language and an OpenAPI spec for
+it. A field evaluation of 0.5.0 also showed that the map-building direction was
+not delivering; a QA surface that works on day one does not depend on it.
+
+### Decision
+
+1. **HTTP is a case mode, not a new product.** `mode: "http"` cases reuse the
+   store, `qa verify` trust gate, reports, `expect_failure`, CLI and MCP. A new
+   engine in `packages/qa/src/api/` runs them without a browser.
+2. **We adopt Schemathesis's check catalog instead of inventing one**, and add
+   lifecycle, idempotency and streaming checks it does not have.
+3. **The suite is generated once, deterministically, and committed** as draft
+   cases the team reviews. Fuzzing is a later, opt-in addition.
+4. **LLM endpoints are tested by properties** (protocol, schema, latency, pass
+   rate). No LLM in the run path, consistent with ADR-003 and ADR-010.
+5. **Safe by default.** Effect is derived from the method; environments are
+   read-only unless `writes: true`; the origin is pinned; redirects are not
+   followed; a timed-out write is `unknown_outcome` and never retried; secrets
+   come from `QA_*` variables and are scrubbed.
+6. **Coverage gaps are reported, never dropped.**
+
+### Alternatives rejected
+
+| Alternative | Why rejected |
+|---|---|
+| **Wrap Schemathesis as a dependency** | Python runtime in a Node tool, no integration with our trust gate, and its generated cases are not committed files a team reviews. We adopt the catalog, not the code. |
+| **Reuse map ops** | Ops need DOM states, verify through Chrome, and treat only 2xx as success. |
+| **Fuzz at run time by default** | Non-deterministic, so `verify` cannot establish trust, and noisy on a first run. |
+| **LLM-as-judge for model output** | Cost and non-determinism in the run path; properties catch the regressions teams hit first. |
+| **GraphQL, gRPC, Swagger 2 in v1** | Scope; each needs its own loader and check set. |
+
+### Consequences
+
+- API-only projects do not need Chrome.
+- The generated suite is a floor, not a ceiling: business rules still need cases
+  the agent writes from the team's notes.
+- Negative cases on write operations can create data if the API wrongly accepts
+  the input; the notes on each case say so.
+
+### Revisit triggers
+
+1. False-pass or false-fail counts on a real backend are high enough that users
+   stop trusting the suite.
+2. Users ask for GraphQL or gRPC.
+3. A team wants run-time fuzzing alongside the committed suite.
+
+---
+
 ## Related decisions (one-line rationale)
 
 | Decision | Why |

@@ -94,6 +94,7 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
       force: false,
       mcp: booleanFlag(args, "mcp"),
       mcpCommand: QA_MCP_CLI,
+      apiSkill: true,
     });
   }
 

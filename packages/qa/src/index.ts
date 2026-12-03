@@ -6,6 +6,7 @@ export * from "./api/json.js";
 export * from "./api/openapi.js";
 export * from "./api/project.js";
 export * from "./api/run.js";
+export * from "./api/skill.js";
 export * from "./api/template.js";
 export * from "./checks.js";
 export * from "./config.js";

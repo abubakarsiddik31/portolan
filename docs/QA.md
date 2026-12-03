@@ -501,6 +501,10 @@ draft ──qa verify (N fresh replays, all pass)──▶ verified (DB record)
 | `qa_repair` | Attempt locator recovery from a failed run; rewrites the case as a draft, records a drift event, and confirms with one run |
 | `qa_coverage` | Routes/states/ops covered and gaps |
 | `qa_report` | JSON/JUnit/markdown for a run |
+| `qa_api_import` | Point the project at an OpenAPI spec (file or URL); optionally generate the suite |
+| `qa_api_plan` | What the default API suite would contain, and what it cannot cover |
+| `qa_api_generate` | Write the API suite as draft cases; `only_changed` after a spec change |
+| `qa_api_coverage` | Operations by check class: covered, verified, gaps, spec drift |
 
 All results use the existing envelope: `{ ok, result | error, next? }`.
 `error.code` is the agent's branch key. Page text is labeled untrusted.
@@ -526,6 +530,9 @@ portolan qa report <run_id> [--format md|json|junit] [--out PATH]
 portolan qa sync
 portolan qa doctor [--json]
 portolan qa mcp
+portolan qa api init --spec FILE|URL
+portolan qa api plan|generate|sync|coverage [--latency-ms N] [--max-invalid N]
+                     [--profiles A,B] [--prune] [--dry-run] [--json]
 ```
 
 Exit codes: `0` pass, `1` test failure, `2` usage/config error, `3` harness
@@ -568,6 +575,73 @@ stay verified.
    commit unverified cases.
 4. Never retry a write with `unknown_outcome`.
 5. Do not run the full suite unless asked.
+
+### 9.5 API mode (`qa api`)
+
+QA tests a backend of any language over HTTP, with no browser and no model.
+A case with `"mode": "http"` is a list of request steps instead of page steps;
+it shares the store, the trust gate (`qa verify` replays it three times with a
+fresh `${uniq}` each time), reports, `expect_failure` and the MCP surface.
+`qa doctor` does not need Chrome for an API-only project.
+
+**Approach.** The check catalog is Schemathesis's, not ours: happy path,
+documented status, content type and schema, no 5xx, rejected invalid input,
+ignored auth, object-level authorization, use-after-free. We add lifecycle
+chains (create, read back, update, delete, then 404), idempotency (repeat a
+PUT or DELETE, replay an `Idempotency-Key`), and the streaming and LLM checks
+below. The generator is deterministic, so a regeneration is a reviewable diff;
+fuzzing is a later opt-in, not part of v1.
+
+**Flow.**
+
+1. `qa api init --spec openapi.yaml` (or a URL, fetched once and saved to
+   `.portolan/qa/openapi.json|yaml`). Works in a repo that has only the spec.
+2. `qa api plan` lists what would be generated: cases per check, which write,
+   which leave data behind, and what is **uncovered and why**. A gap is never
+   silently dropped.
+3. `qa api generate` writes draft cases under `.portolan/qa/cases/api/`. A case
+   whose file changed since it was generated is kept, not overwritten.
+4. `qa verify --suite api --env NAME --as PROFILE` promotes what passes.
+5. `qa api sync` after the spec changes; `qa api coverage` shows operations by
+   check and the drift since generation.
+
+State lives in `.portolan/qa/api.json`: the spec path and hash, a hash per
+operation, and a hash per generated case. Regenerating from an unchanged spec
+produces no diff.
+
+**Safety.**
+
+- Effect is derived from the HTTP method. A mutating request in a `read` case,
+  or in an environment with `writes: false` (the default), is refused. A POST
+  that only reads (a search, an LLM completion) is declared `safe: true`.
+- Requests stay on the environment's origin; redirects are not followed.
+- Credentials come from `QA_*` environment variables named in the
+  environment's `auth` block (bearer, header or basic) and are scrubbed from
+  evidence. The agent never sees them.
+- A write that times out or loses its connection is `unknown_outcome` and is
+  never retried.
+- A request must return 2xx unless a `status` check says otherwise, so a failed
+  sign-in cannot pass silently.
+- Teardown runs after a pass or a failure; a failing teardown fails an
+  otherwise passing case, so a leak is visible.
+
+**Streaming and LLM endpoints** are checked by properties, not wording (no
+LLM-as-judge in v1): `stream` (SSE, NDJSON or chunked) with `min_events`,
+`event_order`, a `terminal` event such as `[DONE]`, `no_error_event`, `ttfb_ms`,
+`gap_ms`, and `assemble` (join delta text, then validate it against a JSON
+Schema); `json` with `schema` for structured output held as text; and
+`samples` with `min_pass_rate` for output that varies.
+
+**Hints** the spec cannot say go under `x-portolan-qa` (root: `latency_ms`; per
+operation: `skip`, `safe`, `samples`, `min_pass_rate`, `stream`, `structured`,
+`request`). Anything else, such as business rules, is a case the agent writes
+with `qa_case_write`.
+
+**Known limits.** Invalid-input cases on write operations can create data if
+the API wrongly accepts the input. The list check assumes the first page.
+The happy path is skipped for credential bodies and for path parameters that
+no chain creates. OpenAPI 3.0/3.1 only: no Swagger 2, GraphQL or gRPC. Only
+local `$ref` is followed.
 
 ## 10. Configuration
 

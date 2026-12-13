@@ -1,5 +1,14 @@
 # @abubakarsiddiik/skills
 
+## 0.1.10
+
+### Patch Changes
+
+- Updated dependencies [af6a448]
+  - @abubakarsiddiik/protocol@0.4.0
+  - @abubakarsiddiik/compiler@0.5.0
+  - @abubakarsiddiik/runtime@0.3.1
+
 ## 0.1.9
 
 ### Patch Changes

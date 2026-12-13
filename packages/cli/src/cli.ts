@@ -343,470 +343,474 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       }
 
       case "map": {
-        // A removed flag fails loudly on every map subcommand, sync included,
-        // rather than being ignored.
-        if (args.flags.explore !== undefined) {
-          throw new Error(
-            "--explore was removed; use map record --gaps to click missing controls, and --routes or --url for pages only a button reaches",
-          );
-        }
-        const config = loadConfig(stringFlag(args, "config"));
-        const explicit = args.positional[0];
-        const update = explicit === "update";
-        const site = stringFlag(args, "site") ?? config.site;
-        const mapsDir = stringFlag(args, "maps") ?? config.maps;
+        {
+          // A removed flag fails loudly on every map subcommand, sync included,
+          // rather than being ignored.
+          if (args.flags.explore !== undefined) {
+            throw new Error(
+              "--explore was removed; use map record --gaps to click missing controls, and --routes or --url for pages only a button reaches",
+            );
+          }
+          const config = loadConfig(stringFlag(args, "config"));
+          const explicit = args.positional[0];
+          const update = explicit === "update";
+          const site = stringFlag(args, "site") ?? config.site;
+          const mapsDir = stringFlag(args, "maps") ?? config.maps;
 
-        if (explicit === "capability") {
-          const sub = args.positional[1];
-          const dir = join(mapsDir, site);
-          const ledger: CapabilityLedger = readCapabilities(dir) ?? {
-            schema: 1,
-            site,
-            generated_at: new Date().toISOString(),
-            capabilities: [],
-          };
+          if (explicit === "capability") {
+            const sub = args.positional[1];
+            const dir = join(mapsDir, site);
+            const ledger: CapabilityLedger = readCapabilities(dir) ?? {
+              schema: 1,
+              site,
+              generated_at: new Date().toISOString(),
+              capabilities: [],
+            };
 
-          if (sub === "add") {
-            const pageFlag = stringFlag(args, "page");
-            const name = stringFlag(args, "name");
-            const kind = stringFlag(args, "kind") ?? "button";
-            if (pageFlag === undefined || name === undefined) {
-              throw new Error("map capability add needs --page and --name");
-            }
-            // A path is accepted and stored as the state it belongs to; record
-            // and coverage key on state ids.
-            const page = resolvePage(mapsDir, site, pageFlag);
-            // A link capability comes from the crawl, keyed by the state it opens;
-            // a route the crawl cannot reach belongs in --routes or --url.
-            if (kind !== "button" && kind !== "form") {
-              throw new Error(
-                kind === "link"
-                  ? "links come from the crawl; add the route with map build --routes or --url"
-                  : '--kind must be "button" or "form"',
-              );
-            }
-            const status = stringFlag(args, "status") ?? "missing";
-            if (status !== "missing" && status !== "excluded") {
-              throw new Error('--status must be "missing" or "excluded"');
-            }
-            const reason = stringFlag(args, "reason");
-            if (status === "excluded" && (reason === undefined || reason.length === 0)) {
-              throw new Error("an excluded capability needs --reason");
-            }
-            const base = makeCapabilityId({ page, kind, name });
-            const existing = ledger.capabilities.find((item) => item.id === base);
-            if (existing !== undefined) {
-              existing.status = status;
-              existing.source = stringFlag(args, "source") === "code" ? "code" : "manual";
-              if (reason !== undefined) existing.reason = reason;
+            if (sub === "add") {
+              const pageFlag = stringFlag(args, "page");
+              const name = stringFlag(args, "name");
+              const kind = stringFlag(args, "kind") ?? "button";
+              if (pageFlag === undefined || name === undefined) {
+                throw new Error("map capability add needs --page and --name");
+              }
+              // A path is accepted and stored as the state it belongs to; record
+              // and coverage key on state ids.
+              const page = resolvePage(mapsDir, site, pageFlag);
+              // A link capability comes from the crawl, keyed by the state it opens;
+              // a route the crawl cannot reach belongs in --routes or --url.
+              if (kind !== "button" && kind !== "form") {
+                throw new Error(
+                  kind === "link"
+                    ? "links come from the crawl; add the route with map build --routes or --url"
+                    : '--kind must be "button" or "form"',
+                );
+              }
+              const status = stringFlag(args, "status") ?? "missing";
+              if (status !== "missing" && status !== "excluded") {
+                throw new Error('--status must be "missing" or "excluded"');
+              }
+              const reason = stringFlag(args, "reason");
+              if (status === "excluded" && (reason === undefined || reason.length === 0)) {
+                throw new Error("an excluded capability needs --reason");
+              }
+              const base = makeCapabilityId({ page, kind, name });
+              const existing = ledger.capabilities.find((item) => item.id === base);
+              if (existing !== undefined) {
+                existing.status = status;
+                existing.source = stringFlag(args, "source") === "code" ? "code" : "manual";
+                if (reason !== undefined) existing.reason = reason;
+              } else {
+                ledger.capabilities.push({
+                  id: base,
+                  page,
+                  trigger: { kind, name },
+                  status,
+                  source: stringFlag(args, "source") === "code" ? "code" : "manual",
+                  ...(reason !== undefined ? { reason } : {}),
+                });
+              }
+            } else if (sub === "set") {
+              const id = stringFlag(args, "id");
+              const status = stringFlag(args, "status");
+              if (id === undefined || status === undefined) {
+                throw new Error("map capability set needs --id and --status");
+              }
+              if (status !== "missing" && status !== "excluded") {
+                throw new Error('--status must be "missing" or "excluded"');
+              }
+              const item = ledger.capabilities.find((candidate) => candidate.id === id);
+              if (item === undefined) throw new Error(`no capability "${id}"`);
+              const reason = stringFlag(args, "reason");
+              if (status === "excluded" && (reason === undefined || reason.length === 0)) {
+                throw new Error("an excluded capability needs --reason");
+              }
+              item.status = status;
+              item.source = "manual";
+              if (reason !== undefined) item.reason = reason;
             } else {
-              ledger.capabilities.push({
-                id: base,
-                page,
-                trigger: { kind, name },
-                status,
-                source: stringFlag(args, "source") === "code" ? "code" : "manual",
-                ...(reason !== undefined ? { reason } : {}),
-              });
+              throw new Error('map capability expects "add" or "set"');
             }
-          } else if (sub === "set") {
-            const id = stringFlag(args, "id");
-            const status = stringFlag(args, "status");
-            if (id === undefined || status === undefined) {
-              throw new Error("map capability set needs --id and --status");
+
+            ledger.generated_at = new Date().toISOString();
+            const path = writeCapabilities(dir, ledger);
+            const coverage = coverageOf(ledger);
+            if (booleanFlag(args, "json")) {
+              out(JSON.stringify({ coverage, ledger }, null, 2));
+            } else {
+              out(`${site}: ${formatCoverage(coverage)}`);
+              out(`  ${path}`);
             }
-            if (status !== "missing" && status !== "excluded") {
-              throw new Error('--status must be "missing" or "excluded"');
-            }
-            const item = ledger.capabilities.find((candidate) => candidate.id === id);
-            if (item === undefined) throw new Error(`no capability "${id}"`);
-            const reason = stringFlag(args, "reason");
-            if (status === "excluded" && (reason === undefined || reason.length === 0)) {
-              throw new Error("an excluded capability needs --reason");
-            }
-            item.status = status;
-            item.source = "manual";
-            if (reason !== undefined) item.reason = reason;
-          } else {
-            throw new Error('map capability expects "add" or "set"');
+            return 0;
           }
 
-          ledger.generated_at = new Date().toISOString();
-          const path = writeCapabilities(dir, ledger);
-          const coverage = coverageOf(ledger);
-          if (booleanFlag(args, "json")) {
-            out(JSON.stringify({ coverage, ledger }, null, 2));
-          } else {
-            out(`${site}: ${formatCoverage(coverage)}`);
-            out(`  ${path}`);
-          }
-          return 0;
-        }
-
-        if (explicit === "status") {
-          const status = await mapStatus({
-            site,
-            mapsDir,
-            tracesDir: stringFlag(args, "traces-dir") ?? process.env.TRACES_DIR ?? config.traces,
-            journalDir: dirname(config.traces),
-            ...(stringFlag(args, "storage-state") !== undefined || config.storageState !== undefined
-              ? { storageState: stringFlag(args, "storage-state") ?? config.storageState }
-              : {}),
-          });
-          out(
-            booleanFlag(args, "json")
-              ? JSON.stringify(status, null, 2)
-              : formatStatus(status).join("\n"),
-          );
-          return 0;
-        }
-
-        if (explicit === "record") {
-          if (!booleanFlag(args, "gaps")) {
-            throw new Error(
-              "map record needs --gaps: it records a run for each missing capability",
-            );
-          }
-          const split = (name: string): string[] | undefined => {
-            const value = stringFlag(args, name);
-            return value === undefined ? undefined : value.split(",").map((part) => part.trim());
-          };
-          const chrome = stringFlag(args, "chrome") ?? config.chrome;
-          const storageState =
-            stringFlag(args, "storage-state") ??
-            process.env.PORTOLAN_STORAGE_STATE ??
-            config.storageState;
-          const kinds = split("kind");
-          const only = split("only");
-          const baseUrl = stringFlag(args, "base-url") ?? config.baseUrl;
-          const outcome = await (deps.record ?? runRecordGaps)({
-            site,
-            mapsDir,
-            tracesDir: stringFlag(args, "traces-dir") ?? process.env.TRACES_DIR ?? config.traces,
-            policiesDir: config.policies,
-            ...(kinds !== undefined ? { kinds } : {}),
-            ...(only !== undefined ? { only } : {}),
-            ...(numberFlag(args, "max") !== undefined ? { max: numberFlag(args, "max") } : {}),
-            writes: booleanFlag(args, "writes"),
-            ...(baseUrl !== undefined ? { baseUrl } : {}),
-            ...(stringFlag(args, "params") !== undefined
-              ? { paramsPath: stringFlag(args, "params") }
-              : {}),
-            ...(chrome !== undefined ? { chrome } : {}),
-            ...(storageState !== undefined ? { storageState } : {}),
-            headless: booleanFlag(args, "headed") ? false : config.headless,
-            ...readiness(args, config),
-          });
-
-          const counts = new Map<string, number>();
-          for (const item of outcome.outcomes) {
-            counts.set(item.status, (counts.get(item.status) ?? 0) + 1);
-          }
-          out(
-            `${site}: ${outcome.outcomes.length} gaps, ${[...counts].map(([status, n]) => `${n} ${status}`).join(", ") || "nothing to record"}`,
-          );
-          for (const item of outcome.outcomes) {
-            if (item.status === "recorded") continue;
+          if (explicit === "status") {
+            const status = await mapStatus({
+              site,
+              mapsDir,
+              tracesDir: stringFlag(args, "traces-dir") ?? process.env.TRACES_DIR ?? config.traces,
+              journalDir: dirname(config.traces),
+              ...(stringFlag(args, "storage-state") !== undefined ||
+              config.storageState !== undefined
+                ? { storageState: stringFlag(args, "storage-state") ?? config.storageState }
+                : {}),
+            });
             out(
-              `  ${item.status.padEnd(14)} ${item.id}${item.detail !== undefined ? ` :: ${item.detail}` : ""}`,
+              booleanFlag(args, "json")
+                ? JSON.stringify(status, null, 2)
+                : formatStatus(status).join("\n"),
             );
-            if (item.affordances !== undefined && item.affordances.length > 0) {
-              out(`    saw: ${item.affordances.join("; ")}`);
-            }
+            return 0;
           }
-          out(
-            `traces: ${outcome.tracesPath}; next: portolan map build --site ${site} --verify --publish`,
-          );
-          return 0;
-        }
 
-        if (explicit === "coverage" && stringFlag(args, "diff") !== undefined) {
-          const result = runCoverageDiff({
-            site,
-            mapsDir,
-            against: stringFlag(args, "diff") as string,
-            failOn: (stringFlag(args, "fail-on") ?? "")
-              .split(",")
-              .filter((part) => part.length > 0),
-          });
-          const markdownPath = stringFlag(args, "markdown");
-          if (markdownPath !== undefined)
-            writeFileSync(markdownPath, `${result.markdown}\n`, "utf8");
-          if (booleanFlag(args, "json")) {
-            out(
-              JSON.stringify(
-                { diff: result.diff, ops: result.ops, failures: result.failures },
-                null,
-                2,
-              ),
-            );
-          } else {
-            for (const line of result.lines) out(line);
-            for (const reason of result.failures) out(`FAIL ${reason}`);
-          }
-          return result.failures.length > 0 ? 1 : 0;
-        }
-
-        if (explicit === "coverage") {
-          const ledger = readCapabilities(join(mapsDir, site));
-          if (ledger === undefined) {
-            throw new Error(`no capabilities.json for "${site}" in ${join(mapsDir, site)}`);
-          }
-          const coverage = coverageOf(ledger);
-          if (booleanFlag(args, "json")) {
-            out(
-              JSON.stringify(
-                { coverage, gaps: gapsOf(ledger), unavailable: unavailableOf(ledger), ledger },
-                null,
-                2,
-              ),
-            );
-          } else {
-            out(`${site}: ${formatCoverage(coverage)}`);
-            for (const gap of gapsOf(ledger)) {
-              out(`  ${gap.status.padEnd(7)} ${gap.id} :: ${gap.reason ?? gap.trigger.name}`);
-            }
-            const olderThan = stringFlag(args, "older-than");
-            if (olderThan !== undefined) {
-              const aged = agedOf(ledger, parseAge(olderThan));
-              out(`${aged.length} not seen in ${olderThan}:`);
-              for (const item of aged) {
-                out(`  ${item.id} :: last seen ${item.last_seen ?? "never"}`);
-              }
-            }
-            const unavailable = unavailableOf(ledger);
-            if (unavailable.length > 0) {
-              out(
-                `${unavailable.length} unavailable (disabled in the data the crawl saw): seed data or open from another state to make them testable, or \`map capability set --status excluded --reason ...\``,
+          if (explicit === "record") {
+            if (!booleanFlag(args, "gaps")) {
+              throw new Error(
+                "map record needs --gaps: it records a run for each missing capability",
               );
-              for (const item of unavailable) {
-                out(`  unavailable ${item.id} :: ${item.precondition ?? item.trigger.name}`);
-              }
             }
-          }
-          return 0;
-        }
-
-        if (explicit === "auto") {
-          const url = stringFlag(args, "url") ?? config.baseUrl;
-          if (url === undefined) {
-            throw new Error(
-              "map auto needs --url <app url>, or baseUrl in the config (portolan init --url)",
-            );
-          }
-          const storageState =
-            stringFlag(args, "storage-state") ??
-            process.env.PORTOLAN_STORAGE_STATE ??
-            config.storageState;
-          const chrome = stringFlag(args, "chrome") ?? config.chrome;
-          const result = await (deps.auto ?? runMapAuto)(
-            {
+            const split = (name: string): string[] | undefined => {
+              const value = stringFlag(args, name);
+              return value === undefined ? undefined : value.split(",").map((part) => part.trim());
+            };
+            const chrome = stringFlag(args, "chrome") ?? config.chrome;
+            const storageState =
+              stringFlag(args, "storage-state") ??
+              process.env.PORTOLAN_STORAGE_STATE ??
+              config.storageState;
+            const kinds = split("kind");
+            const only = split("only");
+            const baseUrl = stringFlag(args, "base-url") ?? config.baseUrl;
+            const outcome = await (deps.record ?? runRecordGaps)({
               site,
               mapsDir,
               tracesDir: stringFlag(args, "traces-dir") ?? process.env.TRACES_DIR ?? config.traces,
               policiesDir: config.policies,
-              journalDir: dirname(config.traces),
-              url,
-              headless: booleanFlag(args, "headed") ? false : config.headless,
-              ...(storageState !== undefined ? { storageState } : {}),
+              ...(kinds !== undefined ? { kinds } : {}),
+              ...(only !== undefined ? { only } : {}),
+              ...(numberFlag(args, "max") !== undefined ? { max: numberFlag(args, "max") } : {}),
+              writes: booleanFlag(args, "writes"),
+              ...(baseUrl !== undefined ? { baseUrl } : {}),
+              ...(stringFlag(args, "params") !== undefined
+                ? { paramsPath: stringFlag(args, "params") }
+                : {}),
               ...(chrome !== undefined ? { chrome } : {}),
-              ...(numberFlag(args, "max-pages") !== undefined
-                ? { maxPages: numberFlag(args, "max-pages") }
-                : {}),
-              ...(numberFlag(args, "max-gaps") !== undefined
-                ? { maxGaps: numberFlag(args, "max-gaps") }
-                : {}),
-              ...(stringFlag(args, "start") !== undefined
-                ? { start: stringFlag(args, "start") }
-                : config.start !== undefined
-                  ? { start: config.start }
-                  : {}),
+              ...(storageState !== undefined ? { storageState } : {}),
+              headless: booleanFlag(args, "headed") ? false : config.headless,
               ...readiness(args, config),
-            },
-            { log: err },
-          );
-          if (booleanFlag(args, "json")) out(JSON.stringify(result, null, 2));
-          else for (const line of formatMapAuto(site, result)) out(line);
-          return result.error === undefined ? 0 : 1;
-        }
+            });
 
-        const positional =
-          explicit === "build" || update ? args.positional.slice(1) : args.positional;
-        const urls = listFlag(args, "url");
-        const url = urls[0];
-        const baseUrl = stringFlag(args, "base-url") ?? config.baseUrl;
-        const traces = [...positional, ...listFlag(args, "trace"), ...listFlag(args, "traces")];
-        const routesFrom = stringFlag(args, "routes-from");
-        if (
-          routesFrom !== undefined &&
-          routesFrom !== "react-router" &&
-          routesFrom !== "next" &&
-          routesFrom !== "sveltekit"
-        ) {
-          throw new Error('--routes-from must be "react-router", "next", or "sveltekit"');
-        }
-        const tracesDir =
-          stringFlag(args, "traces-dir") ??
-          process.env.TRACES_DIR ??
-          (url === undefined ? config.traces : undefined);
-        const buildInput: MapBuildInput = {
-          site,
-          mapsDir,
-          ...(url !== undefined ? { url } : {}),
-          ...(urls.length > 1 ? { urls: urls.slice(1) } : {}),
-          ...(stringFlag(args, "routes") !== undefined
-            ? { routesPath: stringFlag(args, "routes") }
-            : {}),
-          ...(routesFrom !== undefined ? { routesFrom } : {}),
-          ...(stringFlag(args, "src") !== undefined ? { src: stringFlag(args, "src") } : {}),
-          ...(baseUrl !== undefined ? { baseUrl } : {}),
-          ...(traces.length > 0 ? { traces } : {}),
-          // The configured default only applies to a traces-only build; with
-          // --url, a directory is read only when it was asked for.
-          ...(tracesDir !== undefined ? { tracesDir } : {}),
-          ...(stringFlag(args, "params") !== undefined
-            ? { paramsPath: stringFlag(args, "params") }
-            : {}),
-          ...(stringFlag(args, "outcome-checks") !== undefined
-            ? { outcomeChecksPath: stringFlag(args, "outcome-checks") }
-            : {}),
-          ...(numberFlag(args, "max-pages") !== undefined
-            ? { maxPages: numberFlag(args, "max-pages") }
-            : {}),
-          update,
-          journalDir: dirname(config.traces),
-          ...(listFlag(args, "state").length > 0 ? { states: listFlag(args, "state") } : {}),
-          verify: booleanFlag(args, "verify"),
-          verifyWrites: booleanFlag(args, "verify-writes"),
-          publish: booleanFlag(args, "publish"),
-          requireComplete: booleanFlag(args, "require-complete"),
-          strict: booleanFlag(args, "strict"),
-          allowCost: booleanFlag(args, "allow-cost"),
-          noDedupe: booleanFlag(args, "no-dedupe"),
-          reverify: booleanFlag(args, "reverify"),
-          noInferPost: booleanFlag(args, "no-infer-post"),
-          requirePost: booleanFlag(args, "require-post"),
-          ...(numberFlag(args, "concurrency") !== undefined
-            ? { concurrency: numberFlag(args, "concurrency") }
-            : {}),
-          ...(stringFlag(args, "app-version") !== undefined
-            ? { appVersion: stringFlag(args, "app-version") }
-            : {}),
-          ...(listFlag(args, "exclude").length > 0 ? { exclude: listFlag(args, "exclude") } : {}),
-          ...(stringFlag(args, "start") !== undefined
-            ? { start: stringFlag(args, "start") }
-            : config.start !== undefined
-              ? { start: config.start }
-              : {}),
-          ...(stringFlag(args, "chrome") !== undefined
-            ? { chrome: stringFlag(args, "chrome") }
-            : config.chrome !== undefined
-              ? { chrome: config.chrome }
-              : {}),
-          headless: booleanFlag(args, "headed") ? false : config.headless,
-          policiesDir: config.policies,
-          ...(stringFlag(args, "storage-state") !== undefined
-            ? { storageState: stringFlag(args, "storage-state") }
-            : process.env.PORTOLAN_STORAGE_STATE !== undefined
-              ? { storageState: process.env.PORTOLAN_STORAGE_STATE }
-              : config.storageState !== undefined
-                ? { storageState: config.storageState }
-                : {}),
-          ...readiness(args, config),
-        };
-        if (explicit === "sync") {
-          const since = stringFlag(args, "since");
-          if (since === undefined) throw new Error("map sync needs --since <git ref>");
-          const synced = await (deps.sync ?? runSync)({
-            ...buildInput,
-            since,
-            ...(config.sync !== undefined ? { sync: config.sync } : {}),
-            dryRun: booleanFlag(args, "dry-run"),
-            failOn: (stringFlag(args, "fail-on") ?? "")
-              .split(",")
-              .filter((part) => part.length > 0),
-          });
-
-          out(`${synced.changed.length} files changed since ${since}`);
-          out(
-            synced.affected.length > 0
-              ? `affected states: ${synced.affected.join(", ")}`
-              : "no state is affected by those changes",
-          );
-          if (synced.unmapped.length > 0) {
+            const counts = new Map<string, number>();
+            for (const item of outcome.outcomes) {
+              counts.set(item.status, (counts.get(item.status) ?? 0) + 1);
+            }
             out(
-              `${synced.unmapped.length} changed source files map to no state: ${synced.unmapped.slice(0, 8).join(", ")}${synced.unmapped.length > 8 ? ", ..." : ""}`,
+              `${site}: ${outcome.outcomes.length} gaps, ${[...counts].map(([status, n]) => `${n} ${status}`).join(", ") || "nothing to record"}`,
             );
+            for (const item of outcome.outcomes) {
+              if (item.status === "recorded") continue;
+              out(
+                `  ${item.status.padEnd(14)} ${item.id}${item.detail !== undefined ? ` :: ${item.detail}` : ""}`,
+              );
+              if (item.affordances !== undefined && item.affordances.length > 0) {
+                out(`    saw: ${item.affordances.join("; ")}`);
+              }
+            }
             out(
-              '  add them under "sync.paths" in .portolan/config.json, e.g. {"src/admin/**": ["admin_*"]}',
+              `traces: ${outcome.tracesPath}; next: portolan map build --site ${site} --verify --publish`,
             );
+            return 0;
           }
-          if (synced.built !== undefined)
-            out(`capabilities: ${formatCoverage(synced.built.coverage)}`);
-          for (const name of synced.repaired) out(`repaired ${name}: its control was renamed`);
-          for (const [name, why] of Object.entries(synced.broken)) out(`BROKEN ${name}: ${why}`);
-          if (synced.published !== undefined)
-            out(`published v${synced.published.version} with the repairs`);
-          if (synced.diff !== undefined) {
-            for (const line of synced.diff.lines) out(line);
-            for (const reason of synced.diff.failures) out(`FAIL ${reason}`);
+
+          if (explicit === "coverage" && stringFlag(args, "diff") !== undefined) {
+            const result = runCoverageDiff({
+              site,
+              mapsDir,
+              against: stringFlag(args, "diff") as string,
+              failOn: (stringFlag(args, "fail-on") ?? "")
+                .split(",")
+                .filter((part) => part.length > 0),
+            });
             const markdownPath = stringFlag(args, "markdown");
-            if (markdownPath !== undefined) {
-              writeFileSync(markdownPath, `${synced.diff.markdown}\n`, "utf8");
+            if (markdownPath !== undefined)
+              writeFileSync(markdownPath, `${result.markdown}\n`, "utf8");
+            if (booleanFlag(args, "json")) {
+              out(
+                JSON.stringify(
+                  { diff: result.diff, ops: result.ops, failures: result.failures },
+                  null,
+                  2,
+                ),
+              );
+            } else {
+              for (const line of result.lines) out(line);
+              for (const reason of result.failures) out(`FAIL ${reason}`);
+            }
+            return result.failures.length > 0 ? 1 : 0;
+          }
+
+          if (explicit === "coverage") {
+            const ledger = readCapabilities(join(mapsDir, site));
+            if (ledger === undefined) {
+              throw new Error(`no capabilities.json for "${site}" in ${join(mapsDir, site)}`);
+            }
+            const coverage = coverageOf(ledger);
+            if (booleanFlag(args, "json")) {
+              out(
+                JSON.stringify(
+                  { coverage, gaps: gapsOf(ledger), unavailable: unavailableOf(ledger), ledger },
+                  null,
+                  2,
+                ),
+              );
+            } else {
+              out(`${site}: ${formatCoverage(coverage)}`);
+              for (const gap of gapsOf(ledger)) {
+                out(`  ${gap.status.padEnd(7)} ${gap.id} :: ${gap.reason ?? gap.trigger.name}`);
+              }
+              const olderThan = stringFlag(args, "older-than");
+              if (olderThan !== undefined) {
+                const aged = agedOf(ledger, parseAge(olderThan));
+                out(`${aged.length} not seen in ${olderThan}:`);
+                for (const item of aged) {
+                  out(`  ${item.id} :: last seen ${item.last_seen ?? "never"}`);
+                }
+              }
+              const unavailable = unavailableOf(ledger);
+              if (unavailable.length > 0) {
+                out(
+                  `${unavailable.length} unavailable (disabled in the data the crawl saw): seed data or open from another state to make them testable, or mark them with \`map capability set --status excluded --reason ...\`, or in bulk with a \`disabled_by_design\` rule in the site policy`,
+                );
+                for (const item of unavailable) {
+                  out(`  unavailable ${item.id} :: ${item.precondition ?? item.trigger.name}`);
+                }
+              }
+            }
+            return 0;
+          }
+
+          if (explicit === "auto") {
+            const url = stringFlag(args, "url") ?? config.baseUrl;
+            if (url === undefined) {
+              throw new Error(
+                "map auto needs --url <app url>, or baseUrl in the config (portolan init --url)",
+              );
+            }
+            const storageState =
+              stringFlag(args, "storage-state") ??
+              process.env.PORTOLAN_STORAGE_STATE ??
+              config.storageState;
+            const chrome = stringFlag(args, "chrome") ?? config.chrome;
+            const result = await (deps.auto ?? runMapAuto)(
+              {
+                site,
+                mapsDir,
+                tracesDir:
+                  stringFlag(args, "traces-dir") ?? process.env.TRACES_DIR ?? config.traces,
+                policiesDir: config.policies,
+                journalDir: dirname(config.traces),
+                url,
+                headless: booleanFlag(args, "headed") ? false : config.headless,
+                ...(storageState !== undefined ? { storageState } : {}),
+                ...(chrome !== undefined ? { chrome } : {}),
+                ...(numberFlag(args, "max-pages") !== undefined
+                  ? { maxPages: numberFlag(args, "max-pages") }
+                  : {}),
+                ...(numberFlag(args, "max-gaps") !== undefined
+                  ? { maxGaps: numberFlag(args, "max-gaps") }
+                  : {}),
+                ...(stringFlag(args, "start") !== undefined
+                  ? { start: stringFlag(args, "start") }
+                  : config.start !== undefined
+                    ? { start: config.start }
+                    : {}),
+                ...readiness(args, config),
+              },
+              { log: err },
+            );
+            if (booleanFlag(args, "json")) out(JSON.stringify(result, null, 2));
+            else for (const line of formatMapAuto(site, result)) out(line);
+            return result.error === undefined ? 0 : 1;
+          }
+
+          const positional =
+            explicit === "build" || update ? args.positional.slice(1) : args.positional;
+          const urls = listFlag(args, "url");
+          const url = urls[0];
+          const baseUrl = stringFlag(args, "base-url") ?? config.baseUrl;
+          const traces = [...positional, ...listFlag(args, "trace"), ...listFlag(args, "traces")];
+          const routesFrom = stringFlag(args, "routes-from");
+          if (
+            routesFrom !== undefined &&
+            routesFrom !== "react-router" &&
+            routesFrom !== "next" &&
+            routesFrom !== "sveltekit"
+          ) {
+            throw new Error('--routes-from must be "react-router", "next", or "sveltekit"');
+          }
+          const tracesDir =
+            stringFlag(args, "traces-dir") ??
+            process.env.TRACES_DIR ??
+            (url === undefined ? config.traces : undefined);
+          const buildInput: MapBuildInput = {
+            site,
+            mapsDir,
+            ...(url !== undefined ? { url } : {}),
+            ...(urls.length > 1 ? { urls: urls.slice(1) } : {}),
+            ...(stringFlag(args, "routes") !== undefined
+              ? { routesPath: stringFlag(args, "routes") }
+              : {}),
+            ...(routesFrom !== undefined ? { routesFrom } : {}),
+            ...(stringFlag(args, "src") !== undefined ? { src: stringFlag(args, "src") } : {}),
+            ...(baseUrl !== undefined ? { baseUrl } : {}),
+            ...(traces.length > 0 ? { traces } : {}),
+            // The configured default only applies to a traces-only build; with
+            // --url, a directory is read only when it was asked for.
+            ...(tracesDir !== undefined ? { tracesDir } : {}),
+            ...(stringFlag(args, "params") !== undefined
+              ? { paramsPath: stringFlag(args, "params") }
+              : {}),
+            ...(stringFlag(args, "outcome-checks") !== undefined
+              ? { outcomeChecksPath: stringFlag(args, "outcome-checks") }
+              : {}),
+            ...(numberFlag(args, "max-pages") !== undefined
+              ? { maxPages: numberFlag(args, "max-pages") }
+              : {}),
+            update,
+            journalDir: dirname(config.traces),
+            ...(listFlag(args, "state").length > 0 ? { states: listFlag(args, "state") } : {}),
+            verify: booleanFlag(args, "verify"),
+            verifyWrites: booleanFlag(args, "verify-writes"),
+            publish: booleanFlag(args, "publish"),
+            requireComplete: booleanFlag(args, "require-complete"),
+            strict: booleanFlag(args, "strict"),
+            allowCost: booleanFlag(args, "allow-cost"),
+            noDedupe: booleanFlag(args, "no-dedupe"),
+            reverify: booleanFlag(args, "reverify"),
+            noInferPost: booleanFlag(args, "no-infer-post"),
+            requirePost: booleanFlag(args, "require-post"),
+            ...(numberFlag(args, "concurrency") !== undefined
+              ? { concurrency: numberFlag(args, "concurrency") }
+              : {}),
+            ...(stringFlag(args, "app-version") !== undefined
+              ? { appVersion: stringFlag(args, "app-version") }
+              : {}),
+            ...(listFlag(args, "exclude").length > 0 ? { exclude: listFlag(args, "exclude") } : {}),
+            ...(stringFlag(args, "start") !== undefined
+              ? { start: stringFlag(args, "start") }
+              : config.start !== undefined
+                ? { start: config.start }
+                : {}),
+            ...(stringFlag(args, "chrome") !== undefined
+              ? { chrome: stringFlag(args, "chrome") }
+              : config.chrome !== undefined
+                ? { chrome: config.chrome }
+                : {}),
+            headless: booleanFlag(args, "headed") ? false : config.headless,
+            policiesDir: config.policies,
+            ...(stringFlag(args, "storage-state") !== undefined
+              ? { storageState: stringFlag(args, "storage-state") }
+              : process.env.PORTOLAN_STORAGE_STATE !== undefined
+                ? { storageState: process.env.PORTOLAN_STORAGE_STATE }
+                : config.storageState !== undefined
+                  ? { storageState: config.storageState }
+                  : {}),
+            ...readiness(args, config),
+          };
+          if (explicit === "sync") {
+            const since = stringFlag(args, "since");
+            if (since === undefined) throw new Error("map sync needs --since <git ref>");
+            const synced = await (deps.sync ?? runSync)({
+              ...buildInput,
+              since,
+              ...(config.sync !== undefined ? { sync: config.sync } : {}),
+              dryRun: booleanFlag(args, "dry-run"),
+              failOn: (stringFlag(args, "fail-on") ?? "")
+                .split(",")
+                .filter((part) => part.length > 0),
+            });
+
+            out(`${synced.changed.length} files changed since ${since}`);
+            out(
+              synced.affected.length > 0
+                ? `affected states: ${synced.affected.join(", ")}`
+                : "no state is affected by those changes",
+            );
+            if (synced.unmapped.length > 0) {
+              out(
+                `${synced.unmapped.length} changed source files map to no state: ${synced.unmapped.slice(0, 8).join(", ")}${synced.unmapped.length > 8 ? ", ..." : ""}`,
+              );
+              out(
+                '  add them under "sync.paths" in .portolan/config.json, e.g. {"src/admin/**": ["admin_*"]}',
+              );
+            }
+            if (synced.built !== undefined)
+              out(`capabilities: ${formatCoverage(synced.built.coverage)}`);
+            for (const name of synced.repaired) out(`repaired ${name}: its control was renamed`);
+            for (const [name, why] of Object.entries(synced.broken)) out(`BROKEN ${name}: ${why}`);
+            if (synced.published !== undefined)
+              out(`published v${synced.published.version} with the repairs`);
+            if (synced.diff !== undefined) {
+              for (const line of synced.diff.lines) out(line);
+              for (const reason of synced.diff.failures) out(`FAIL ${reason}`);
+              const markdownPath = stringFlag(args, "markdown");
+              if (markdownPath !== undefined) {
+                writeFileSync(markdownPath, `${synced.diff.markdown}\n`, "utf8");
+              }
+            }
+            const failed =
+              (synced.diff?.failures.length ?? 0) > 0 || Object.keys(synced.broken).length > 0;
+            return failed ? 1 : 0;
+          }
+
+          const result = await (deps.map ?? runMapBuild)(buildInput);
+
+          out(
+            `drafted ${result.draft.proposals.length} ops, ${result.draft.tasks.length} tasks at ${result.draftPath}`,
+          );
+          // A page with no controls, or one that ended on sign-in, says why.
+          for (const page of (result.discovery?.empty ?? []).slice(0, 10)) {
+            out(`warning: ${page.reason}`);
+          }
+          // An empty crawl says why, or at least where it ended up.
+          if (result.draft.proposals.length === 0) {
+            for (const note of crawlNotes(buildInput.url, result.discovery, result.draft.tasks)) {
+              out(note);
             }
           }
-          const failed =
-            (synced.diff?.failures.length ?? 0) > 0 || Object.keys(synced.broken).length > 0;
-          return failed ? 1 : 0;
-        }
-
-        const result = await (deps.map ?? runMapBuild)(buildInput);
-
-        out(
-          `drafted ${result.draft.proposals.length} ops, ${result.draft.tasks.length} tasks at ${result.draftPath}`,
-        );
-        // A page with no controls, or one that ended on sign-in, says why.
-        for (const page of (result.discovery?.empty ?? []).slice(0, 10)) {
-          out(`warning: ${page.reason}`);
-        }
-        // An empty crawl says why, or at least where it ended up.
-        if (result.draft.proposals.length === 0) {
-          for (const note of crawlNotes(buildInput.url, result.discovery, result.draft.tasks)) {
-            out(note);
+          const blocked = blockedHosts(result.draft.tasks.map((task) => task.message));
+          if (blocked.length > 0) {
+            out(
+              `egress blocked ${blocked.join(", ")}; allow with: portolan policy allow --site ${site} ${blocked.join(" ")}`,
+            );
           }
+          const unreached = result.discovery?.unreached;
+          if (unreached !== undefined && unreached.length > 0) {
+            out(
+              `${unreached.length} routes not reached: ${unreached.slice(0, 10).join(", ")}${unreached.length > 10 ? ", ..." : ""}`,
+            );
+            out("  add --url entry points or --params to reach them");
+          }
+          const cut = result.discovery?.truncated;
+          if (cut !== undefined) {
+            out(
+              cut.limit === "max-pages"
+                ? `crawl stopped at --max-pages ${cut.value} with ${cut.queued} URLs queued; rerun with --max-pages ${cut.value + cut.queued}`
+                : `crawl stopped at the ${cut.value}-op limit with ${cut.queued} URLs queued; exclude pages or build in parts`,
+            );
+          }
+          out(`capabilities: ${formatCoverage(result.coverage)}`);
+          out(`  ${result.capabilitiesPath}`);
+          if (result.verified.length > 0) out(`verified ${result.verified.join(", ")}`);
+          if (result.published !== undefined) {
+            out(`published v${result.published.version} at ${result.published.path}`);
+          } else if (!booleanFlag(args, "publish")) {
+            out("not published; rerun with --verify --publish");
+          } else {
+            out("nothing to publish: no new or changed ops since the published map");
+          }
+          return 0;
         }
-        const blocked = blockedHosts(result.draft.tasks.map((task) => task.message));
-        if (blocked.length > 0) {
-          out(
-            `egress blocked ${blocked.join(", ")}; allow with: portolan policy allow --site ${site} ${blocked.join(" ")}`,
-          );
-        }
-        const unreached = result.discovery?.unreached;
-        if (unreached !== undefined && unreached.length > 0) {
-          out(
-            `${unreached.length} routes not reached: ${unreached.slice(0, 10).join(", ")}${unreached.length > 10 ? ", ..." : ""}`,
-          );
-          out("  add --url entry points or --params to reach them");
-        }
-        const cut = result.discovery?.truncated;
-        if (cut !== undefined) {
-          out(
-            cut.limit === "max-pages"
-              ? `crawl stopped at --max-pages ${cut.value} with ${cut.queued} URLs queued; rerun with --max-pages ${cut.value + cut.queued}`
-              : `crawl stopped at the ${cut.value}-op limit with ${cut.queued} URLs queued; exclude pages or build in parts`,
-          );
-        }
-        out(`capabilities: ${formatCoverage(result.coverage)}`);
-        out(`  ${result.capabilitiesPath}`);
-        if (result.verified.length > 0) out(`verified ${result.verified.join(", ")}`);
-        if (result.published !== undefined) {
-          out(`published v${result.published.version} at ${result.published.path}`);
-        } else if (!booleanFlag(args, "publish")) {
-          out("not published; rerun with --verify --publish");
-        } else {
-          out("nothing to publish: no new or changed ops since the published map");
-        }
-        return 0;
       }
 
       case "policy": {
@@ -875,9 +879,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         return result.ok ? 0 : 1;
       }
 
-      case "qa": {
+      case "qa":
         return runQa(rest, { out, err });
-      }
 
       case "export-skills": {
         const config = loadConfig(stringFlag(args, "config"));
@@ -944,10 +947,9 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         return report.ok ? 0 : 1;
       }
 
-      default: {
+      default:
         err(`unknown command: ${command}\n\n${USAGE}`);
         return 2;
-      }
     }
   } catch (error) {
     err(`error: ${(error as Error).message}`);

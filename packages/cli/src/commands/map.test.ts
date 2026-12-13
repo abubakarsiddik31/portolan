@@ -8,7 +8,14 @@ import type { OpProposal } from "@abubakarsiddiik/sources";
 import type { SemanticNode, Snapshot, Substrate } from "@abubakarsiddiik/substrate";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { crawlNotes, runMapBuild, seedPolicy, setupFor } from "./map.js";
+import {
+  crawlNotes,
+  foldRecordStates,
+  runMapBuild,
+  seedPolicy,
+  setupFor,
+  supersededOps,
+} from "./map.js";
 import { blockedHosts, runPolicyAllow } from "./policy.js";
 
 const dirs: string[] = [];
@@ -593,6 +600,136 @@ describe("cost and destructive rules", () => {
       verify: recording,
     });
     expect(allowed.verified).toEqual(["ask"]);
+  });
+});
+
+describe("a destructive label with no request", () => {
+  it("maps a Discard click that only revealed a confirm as irreversible, held from verification", async () => {
+    const dir = tempDir();
+    const at = "2026-11-17T00:00:00.000Z";
+    const tracePath = join(dir, "trace.json");
+    writeFileSync(
+      tracePath,
+      JSON.stringify({
+        scope_id: "run-1",
+        sid: "sid-1",
+        intent: "discard",
+        effect: "read",
+        started_at: at,
+        ended_at: at,
+        entries: [
+          {
+            kind: "act",
+            at,
+            ref: "e1",
+            do: "click",
+            locator: { role: "button", name: "DISCARD", ordinal: 0 },
+            doc: 1,
+            v: 1,
+            url: "http://app.test/inbox",
+            effects: [],
+            delta: { navigation: false, entries: [] },
+          },
+        ],
+      }),
+    );
+    const seen: string[] = [];
+    const result = await runMapBuild(
+      {
+        site: "app",
+        mapsDir: join(dir, "maps"),
+        traces: [tracePath],
+        baseUrl: "http://app.test",
+        verify: true,
+        verifyWrites: false,
+        publish: false,
+      },
+      {
+        substrate,
+        verify: async (options) => {
+          seen.push(options.op.name);
+          return { op: options.op.name, verified: true, impls: [] };
+        },
+      },
+    );
+
+    const discard = result.draft.proposals.find((proposal) => proposal.op.name === "discard");
+    expect(discard?.op).toMatchObject({ effect: "irreversible", confirm: true });
+    expect(discard?.risk?.category).toBe("destructive");
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("collapsed record routes", () => {
+  const read = (name: string, from: string, to: string) => ({
+    name,
+    version: 1,
+    summary: name,
+    params: { type: "object", properties: {}, required: [], additionalProperties: false },
+    returns: { type: "object" },
+    from: [from],
+    to: [to],
+    post: [],
+    effect: "read" as const,
+    impls: [{ tier: "url" as const, route: `/${name}`, extract: { kind: "none" as const } }],
+    status: "verified" as const,
+  });
+  const map = () => ({
+    site: "wiki",
+    origins: ["http://app.test"],
+    version: 3,
+    states: [
+      { id: "home", url: "/", marks: [] },
+      { id: "page_a_b", url: "/page/a-b", marks: [] },
+      { id: "page_c_d", url: "/page/c-d", marks: [] },
+      { id: "page", url: "/page/:slug", marks: [] },
+    ],
+    ops: [
+      read("open_page_a_b", "home", "page_a_b"),
+      read("open_page_c_d", "home", "page_c_d"),
+      {
+        ...read("edit", "page_a_b", "page_a_b"),
+        post: [{ kind: "state" as const, state: "page_a_b" }],
+      },
+      read("open_home", "page_c_d", "home"),
+    ],
+    entities: {},
+    compiled_from: [],
+    verified_at: "2026-11-17T00:00:00.000Z",
+  });
+  const collapsed = [
+    {
+      state: "page",
+      pattern: "/page/:slug",
+      param: "slug",
+      instances: ["page_a_b", "page_c_d"],
+      op: "open_page",
+    },
+  ];
+
+  it("names the per-record open ops the parametrised op replaces", () => {
+    expect(supersededOps(map(), collapsed)).toEqual(
+      new Map([["open_page", ["open_page_a_b", "open_page_c_d"]]]),
+    );
+  });
+
+  it("drops the per-record states and ops once the parametrised op verified", () => {
+    const folded = map();
+    foldRecordStates(folded, collapsed, ["open_page"]);
+    expect(folded.states.map((state) => state.id)).toEqual(["home", "page"]);
+    expect(folded.ops.map((op) => op.name)).toEqual(["edit", "open_home"]);
+    expect(folded.ops[0]).toMatchObject({
+      from: ["page"],
+      to: ["page"],
+      post: [{ kind: "state", state: "page" }],
+    });
+    expect(folded.ops[1]?.from).toEqual(["page"]);
+  });
+
+  it("keeps everything while the parametrised op has not verified", () => {
+    const kept = map();
+    foldRecordStates(kept, collapsed, []);
+    expect(kept).toEqual(map());
   });
 });
 

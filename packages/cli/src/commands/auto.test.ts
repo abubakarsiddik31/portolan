@@ -147,6 +147,27 @@ describe("map auto", () => {
     expect(steps).toContain("recording 10 gaps in a browser that refuses writes");
   });
 
+  it("ends with the unavailable controls, after the writes", async () => {
+    const prev = button("Prev", "unavailable", { precondition: "disabled on titles in this data" });
+    const result = await runMapAuto(input(), {
+      refresh: async (refresh) => ({ out: refresh.out }),
+      build: async (build) =>
+        built(3, [prev, NEW_TITLE_WRITE], build.verify ? { verified: ["a"] } : {}),
+      record: async () => ({ tracesPath: "t", outcomes: [] }),
+    });
+    expect(result.unavailable).toEqual([
+      { id: "titles.button.prev", name: "Prev", page: "titles" },
+    ]);
+    const text = formatMapAuto("app", result).join("\n");
+    expect(text).toContain("1 control is unavailable (disabled in the data the crawl saw)");
+    expect(text).toContain('"disabled_by_design" rule in policies/app.json');
+    expect(text).toContain('  titles.button.prev  "Prev" on titles');
+    expect(text.indexOf("titles.button.prev")).toBeGreaterThan(
+      text.indexOf("titles.button.new_title"),
+    );
+    expect(text.indexOf("titles.button.prev")).toBeLessThan(text.indexOf("next: "));
+  });
+
   it("keeps a live session, and opens no browser to record when there is nothing to click", async () => {
     let refreshed = false;
     let recorded = false;

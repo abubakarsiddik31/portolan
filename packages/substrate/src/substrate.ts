@@ -158,6 +158,12 @@ export type SubstrateOptions = {
    */
   settleBudgetMs?: number;
   /**
+   * How long the captured page must stay unchanged, with no request in
+   * flight, to count as settled. Default 750 ms, which every step pays even on
+   * a fast app; a local app with no late rendering can lower it.
+   */
+  quietMs?: number;
+  /**
    * What a ready page shows, for apps whose pages go quiet before their
    * content arrives: a CSS selector (`main table`, `[data-ready]`), or
    * `text=<words>` for visible text. A settle waits for it as well as for a
@@ -186,6 +192,7 @@ export class Substrate {
   private readonly registry = new RefRegistry();
   private readonly guard: EgressGuard | undefined;
   private readonly settleBudgetMs: number;
+  private readonly quietMs: number;
   private readonly waitFor: string | undefined;
   private readonly relogin: SubstrateOptions["relogin"];
   private relogged = false;
@@ -205,6 +212,7 @@ export class Substrate {
         ? undefined
         : new EgressGuard(options.policy, options.onBlocked, options.resolve);
     this.settleBudgetMs = options.settleBudgetMs ?? 8_000;
+    this.quietMs = options.quietMs ?? 750;
     this.waitFor = options.waitFor;
     this.relogin = options.relogin;
   }
@@ -226,7 +234,7 @@ export class Substrate {
    * caller receives whatever is on the page, marked `unsettled`.
    */
   async settle(waitFor: string | false | undefined = this.waitFor): Promise<SubstrateView> {
-    const QUIET_MS = 750;
+    const QUIET_MS = this.quietMs;
     const deadline = Date.now() + this.settleBudgetMs;
     const wanted = waitFor === false ? undefined : waitFor;
     let view = await this.view();
@@ -527,6 +535,35 @@ export class Substrate {
 
     const node = view.snapshot.nodes.find((candidate) => candidate.nodeId === entry.nodeId);
     return { text: node?.name ?? "" };
+  }
+
+  /**
+   * Press a key on whatever has focus, with no target. A key after a fill
+   * belongs to the field the fill used, which is focused; resolving a target
+   * instead could send it to another field, or fail on a page whose only
+   * input is a searchbox.
+   */
+  async pressKey(key: string): Promise<ActResult> {
+    this.intended = undefined;
+    const before = this.last;
+    const beforeRefs = this.current;
+    const result = await this.engine.dispatch({ do: "press", key });
+    const settled = await this.settle(this.waitFor);
+    const delta =
+      before !== undefined && beforeRefs !== undefined
+        ? diff(before, beforeRefs, settled.snapshot, settled.refs)
+        : { navigation: false, entries: [] };
+
+    return {
+      ok: true,
+      doc: settled.snapshot.doc,
+      v: settled.snapshot.v,
+      url: settled.snapshot.url,
+      title: settled.snapshot.title,
+      effects: result.effects,
+      delta,
+      ...(result.download !== undefined ? { download: result.download } : {}),
+    };
   }
 
   async act(request: ActRequest, options: CallOptions = {}): Promise<ActResult> {

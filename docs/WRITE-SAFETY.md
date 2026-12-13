@@ -65,6 +65,9 @@ them.
 - Replay, reconciliation, and the collision check.
 - The write rules in the map loader: no `url` write, `http` write needs an
   `outcome_check`, irreversible is `ui`/`webmcp` only.
+- The effect a map gives a recorded click: a destructive label (delete, remove,
+  discard, clear, reset, purge, erase, wipe, ...) makes it at least a write,
+  even when the click only opened a confirmation and sent nothing.
 
 ## What it does not
 

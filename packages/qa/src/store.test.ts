@@ -35,7 +35,7 @@ describe("QaStore", () => {
   it("migrates, reports its version, and passes integrity", () => {
     const store = new QaStore(":memory:");
     expect(store.schemaVersion()).toBe(1);
-    expect(store.integrity()).toEqual({ ok: true, specDrift: [] });
+    expect(store.integrity()).toEqual({ ok: true, sqlite: true, specDrift: [] });
     store.close();
   });
 

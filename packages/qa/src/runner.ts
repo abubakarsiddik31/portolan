@@ -5,7 +5,6 @@ import { join } from "node:path";
 import type { OpDef, SiteMap } from "@abubakarsiddiik/protocol";
 import {
   MemoryWriteLedger,
-  matchingNodes,
   runWrite,
   type WriteExecution,
   type WriteLedger,
@@ -20,7 +19,7 @@ import {
 } from "@abubakarsiddiik/substrate";
 
 import { runHttpCase } from "./api/run.js";
-import { type CheckOutcome, evaluateCheck } from "./checks.js";
+import { type CheckOutcome, evaluateCheck, findNodes } from "./checks.js";
 import type { EvidenceMode } from "./config.js";
 import { loginCommand, type RunEnvironment } from "./environments.js";
 import { QaError, type QaErrorCode } from "./errors.js";
@@ -36,10 +35,12 @@ import { scrubEvent, scrubResult } from "./scrub.js";
 import {
   governedMap,
   type HttpStep,
+  isHttpStep,
   type QaCase,
   type QaCheck,
   type QaLocator,
   type QaStep,
+  type QaViewport,
 } from "./spec.js";
 import type { QaSubstrate, QaView } from "./types.js";
 
@@ -73,9 +74,14 @@ export type CaseResult = {
   expected?: unknown;
   actual?: unknown;
   evidence_dir?: string;
+  /** PNGs saved by `screenshot` steps, in step order. */
+  screenshots?: string[];
   events?: StepEvent[];
   next?: string[];
 };
+
+/** Requests a suite runs around each of its cases to reset shared state. */
+export type SuiteHooks = { before_each?: HttpStep[]; after_each?: HttpStep[] };
 
 export type RunSummary = {
   pass: number;
@@ -96,6 +102,10 @@ export type CreateSubstrate = (input: {
   storageState?: string;
   /** Refuse every request that could change server state. */
   readOnly?: boolean;
+  /** The browser window size; absent is the engine default. */
+  viewport?: QaViewport;
+  /** How long a page must stay unchanged before a step's capture (default 750 ms). */
+  quietMs?: number;
 }) => Promise<QaSubstrate> | QaSubstrate;
 
 export type RunInput = {
@@ -128,6 +138,12 @@ export type RunInput = {
    * and its write policy. Absent means the single `baseUrl` behaviour.
    */
   environment?: RunEnvironment;
+  /** The browser window for every case; a case's own `viewport` wins. */
+  viewport?: QaViewport;
+  /** How long a page must stay unchanged before a step's capture. */
+  quietMs?: number;
+  /** Requests run around every case: a suite's before_each and after_each. */
+  hooks?: SuiteHooks;
   /** Internal: secret values resolved during one attempt, scrubbed on output. */
   secretValues?: Set<string>;
 };
@@ -209,13 +225,79 @@ async function runAttempt(
   evidenceMode: EvidenceMode,
 ): Promise<CaseResult> {
   const secrets = new Set<string>();
-  const result = await attemptCore(
-    spec,
-    attempt,
-    { ...outer, secretValues: secrets },
-    evidenceMode,
-  );
+  const input = { ...outer, secretValues: secrets };
+  const started = (input.now ?? (() => new Date()))().getTime();
+
+  const before = outer.hooks?.before_each ?? [];
+  if (before.length > 0) {
+    const failure = await runRequests(before, spec, attempt, input, "before_each");
+    if (failure !== undefined) {
+      return scrubResult(hookFailure(spec, attempt, started, input, failure), secrets);
+    }
+  }
+
+  let result = await attemptCore(spec, attempt, input, evidenceMode);
+
+  const after = outer.hooks?.after_each ?? [];
+  if (after.length > 0) {
+    const failure = await runRequests(after, spec, attempt, input, "after_each");
+    // A failed reset is reported, but never hides the case's own failure.
+    if (failure !== undefined && result.status === "pass") {
+      result = {
+        ...result,
+        ...hookFailure(spec, attempt, started, input, failure),
+        events: result.events,
+      };
+    }
+  }
   return scrubResult(result, secrets);
+}
+
+/**
+ * Run request steps around a browser case (a suite hook, or a request in a
+ * browser case's setup) through the http runner, as a case of their own. The
+ * failure's reason, or nothing when every request passed.
+ */
+async function runRequests(
+  steps: HttpStep[],
+  spec: QaCase,
+  attempt: number,
+  input: RunInput,
+  label: string,
+): Promise<string | undefined> {
+  const requests: QaCase = {
+    ...spec,
+    id: `${spec.id}#${label}`,
+    mode: "http",
+    // A reset changes state by design; the case's own effect still governs its steps.
+    effect: spec.effect === "irreversible" ? "irreversible" : "write",
+    setup: [],
+    steps,
+    expect: [],
+  };
+  delete requests.teardown;
+  const result = await runHttpCase(requests, attempt, input, "none");
+  return result.status === "pass"
+    ? undefined
+    : `${label} request failed: ${result.fail_reason ?? result.fail_code ?? result.status}`;
+}
+
+function hookFailure(
+  spec: QaCase,
+  attempt: number,
+  started: number,
+  input: RunInput,
+  reason: string,
+): CaseResult {
+  return {
+    case_id: spec.id,
+    status: "error",
+    attempt,
+    duration_ms: (input.now ?? (() => new Date()))().getTime() - started,
+    fail_code: "precondition_failed",
+    fail_reason: reason,
+    next: ["check the suite's before_each/after_each requests against the app"],
+  };
 }
 
 /**
@@ -284,6 +366,8 @@ async function attemptCore(
   let substrate: QaSubstrate | undefined;
   // Unique per attempt, so a rerun never replays the last run's stored write.
   const attemptNonce = randomUUID();
+  const screenshots: string[] = [];
+  const shotDir = screenshotDir(spec, attempt, input);
 
   try {
     const create = input.createSubstrate ?? defaultCreateSubstrate;
@@ -296,6 +380,10 @@ async function attemptCore(
         ? { storageState: input.environment.storageState }
         : {}),
       ...(input.environment !== undefined ? { readOnly: !input.environment.writes } : {}),
+      ...((spec.viewport ?? input.viewport) !== undefined
+        ? { viewport: spec.viewport ?? input.viewport }
+        : {}),
+      ...(input.quietMs !== undefined ? { quietMs: input.quietMs } : {}),
     });
     substrate =
       input.environment === undefined
@@ -317,19 +405,26 @@ async function attemptCore(
       const step = resolveStep(raw, context) as QaStep;
       const stepStarted = now().getTime();
       try {
-        await executeStep(step, substrate, {
-          baseUrl: input.baseUrl,
-          ...(input.environment !== undefined ? { origin: input.environment.origin } : {}),
-          timeoutMs: input.timeoutMs ?? 15_000,
-          sleep: input.sleep ?? sleep,
-          now,
-          ...(input.ledger !== undefined ? { ledger: input.ledger } : {}),
-          writeKey: `qa:${attemptNonce}:setup${offset}`,
-          map:
-            governedMap(spec) === undefined
-              ? undefined
-              : input.loadMap?.(governedMap(spec)?.site as string, governedMap(spec)?.version),
-        });
+        if (isHttpStep(raw)) {
+          // Resolved by the http runner itself, which knows ${save.*}.
+          const failure = await runRequests([raw], spec, attempt, input, `setup ${offset}`);
+          if (failure !== undefined) throw new QaError("precondition_failed", failure);
+        } else
+          await executeStep(step, substrate, {
+            baseUrl: input.baseUrl,
+            ...(input.environment !== undefined ? { origin: input.environment.origin } : {}),
+            timeoutMs: input.timeoutMs ?? 15_000,
+            sleep: input.sleep ?? sleep,
+            now,
+            ...(input.ledger !== undefined ? { ledger: input.ledger } : {}),
+            writeKey: `qa:${attemptNonce}:setup${offset}`,
+            screenshots,
+            ...(shotDir !== undefined ? { screenshotDir: shotDir } : {}),
+            map:
+              governedMap(spec) === undefined
+                ? undefined
+                : input.loadMap?.(governedMap(spec)?.site as string, governedMap(spec)?.version),
+          });
         events.push({
           at: now().toISOString(),
           phase: "setup",
@@ -366,6 +461,8 @@ async function attemptCore(
           now,
           ...(input.ledger !== undefined ? { ledger: input.ledger } : {}),
           writeKey: `qa:${attemptNonce}:step${offset}`,
+          screenshots,
+          ...(shotDir !== undefined ? { screenshotDir: shotDir } : {}),
           map:
             governedMap(spec) === undefined
               ? undefined
@@ -429,11 +526,13 @@ async function attemptCore(
           input,
           evidenceMode,
           artifacts,
+          screenshots,
         });
       }
     }
 
     const passed = passResult(spec, attempt, started, now, events);
+    if (screenshots.length > 0) passed.screenshots = screenshots;
 
     if (evidenceMode === "all") {
       const dir = await writeEvidence({
@@ -467,6 +566,7 @@ async function attemptCore(
       input,
       evidenceMode,
       ...(artifacts !== undefined ? { artifacts } : {}),
+      screenshots,
     });
   } finally {
     await substrate?.close?.();
@@ -521,6 +621,19 @@ export async function replaySteps(input: {
       input.spec.steps.slice(0, Math.max(0, input.uptoStep)),
     ]) {
       for (const step of steps) {
+        // A replay re-creates the page's state; a screenshot adds nothing to it.
+        if ("do" in step && step.do === "screenshot") continue;
+        if (isHttpStep(step)) {
+          const failure = await runRequests(
+            [step],
+            input.spec,
+            1,
+            { ...input, cases: [] },
+            "setup",
+          );
+          if (failure !== undefined) throw new QaError("precondition_failed", failure);
+          continue;
+        }
         await executeStep(resolveStep(step, context) as QaStep, substrate, {
           baseUrl: input.baseUrl,
           ...(input.environment !== undefined ? { origin: input.environment.origin } : {}),
@@ -617,8 +730,25 @@ async function executeStep(
     ledger?: WriteLedger;
     /** Idempotency key for this step's write, unless the step names one. */
     writeKey?: string;
+    /** Where `screenshot` steps save, and the list their paths are added to. */
+    screenshotDir?: string;
+    screenshots?: string[];
   },
 ): Promise<void> {
+  if ("do" in step && step.do === "screenshot") {
+    // No evidence folder (a verify replay): the picture is not the test, so skip it.
+    if (options.screenshotDir === undefined) return;
+    const png = await substrate.screenshot?.();
+    if (png === undefined) {
+      throw new QaError("not_implemented", "this browser cannot take screenshots");
+    }
+    mkdirSync(options.screenshotDir, { recursive: true });
+    const path = join(options.screenshotDir, `${step.name}.png`);
+    writeFileSync(path, png);
+    options.screenshots?.push(path);
+    return;
+  }
+
   if ("goto" in step) {
     const url = new URL(step.goto, options.baseUrl).toString();
     if (options.origin !== undefined && originOf(url) !== options.origin) {
@@ -731,6 +861,12 @@ async function executeStep(
     throw new QaError("invalid_request", 'a request step needs a case with mode "http"');
   }
 
+  // An untargeted press goes to the focused element, like a person's key.
+  if (step.do === "press" && step.target === undefined && substrate.pressKey !== undefined) {
+    await substrate.pressKey(step.key);
+    return;
+  }
+
   const locator = step.target ?? { role: "textbox" };
   let view = substrate.state() ?? (await substrate.view());
   let result = await actOn(locator, step, substrate, view);
@@ -767,7 +903,7 @@ async function verifyFill(
 ): Promise<void> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const view = substrate.state() ?? (await substrate.view());
-    const node = matchingNodes(view.snapshot.nodes, locator)[0];
+    const node = findNodes(view.snapshot.nodes, locator)[0];
     const ref = node === undefined ? undefined : view.refs.byNode.get(node.nodeId)?.ref;
     if (ref === undefined) throw new QaError("stale_ref", "fill target went stale");
 
@@ -785,7 +921,7 @@ async function verifyFill(
 }
 
 async function actOn(locator: QaLocator, step: UiStep, substrate: QaSubstrate, view: QaView) {
-  const matches = matchingNodes(view.snapshot.nodes, locator);
+  const matches = findNodes(view.snapshot.nodes, locator);
   const node = matches.find((candidate) => matchesContext(candidate, locator, view)) ?? matches[0];
   if (node === undefined) {
     throw new QaError("not_found", "locator did not resolve", { locator });
@@ -823,6 +959,9 @@ function stepAction(step: UiStep): {
       return { do: step.do, value: step.value };
     }
     if (step.do === "press") return { do: "press", key: step.key };
+    if (step.do === "screenshot") {
+      throw new QaError("invalid_request", "a screenshot step has no target to act on");
+    }
     return { do: step.do };
   }
 
@@ -882,6 +1021,7 @@ function failResult(
     input: RunInput;
     evidenceMode: EvidenceMode;
     artifacts?: FailureArtifacts;
+    screenshots?: string[];
   },
 ): CaseResult {
   const result: CaseResult = {
@@ -891,6 +1031,9 @@ function failResult(
     duration_ms: now().getTime() - started,
     fail_code: input.code,
     fail_reason: input.reason,
+    ...(input.screenshots !== undefined && input.screenshots.length > 0
+      ? { screenshots: input.screenshots }
+      : {}),
     ...(input.step !== undefined ? { fail_step: input.step } : {}),
     ...(input.expected !== undefined ? { expected: input.expected } : {}),
     ...(input.actual !== undefined ? { actual: input.actual } : {}),
@@ -1025,6 +1168,8 @@ export function defaultCreateSubstrate(input: {
   timeoutMs: number;
   storageState?: string;
   readOnly?: boolean;
+  viewport?: QaViewport;
+  quietMs?: number;
 }): Promise<QaSubstrate> {
   const executablePath = input.executablePath ?? findChrome();
   if (executablePath === undefined) {
@@ -1037,7 +1182,24 @@ export function defaultCreateSubstrate(input: {
     timeoutMs: input.timeoutMs,
     ...(input.storageState !== undefined ? { storageState: input.storageState } : {}),
     ...(input.readOnly === true ? { readOnly: true } : {}),
-  }).then((engine) => new Substrate(engine));
+    ...(input.viewport !== undefined
+      ? {
+          viewport: {
+            width: input.viewport.width,
+            height: input.viewport.height,
+            ...(input.viewport.device_scale_factor !== undefined
+              ? { deviceScaleFactor: input.viewport.device_scale_factor }
+              : {}),
+            ...(input.viewport.is_mobile !== undefined
+              ? { isMobile: input.viewport.is_mobile }
+              : {}),
+          },
+        }
+      : {}),
+  }).then(
+    (engine) =>
+      new Substrate(engine, input.quietMs !== undefined ? { quietMs: input.quietMs } : {}),
+  );
 }
 
 function pathname(url: string): string {
@@ -1058,7 +1220,12 @@ function awaitCheck(step: Extract<QaStep, { await: string }>): QaCheck | undefin
     case "text":
       if (step.contains === undefined)
         throw new QaError("invalid_request", "await text needs contains");
-      return { text: { contains: step.contains } };
+      return {
+        text: {
+          contains: step.contains,
+          ...(step.normalize !== undefined ? { normalize: step.normalize } : {}),
+        },
+      };
     case "visible":
     case "absent":
       if (step.target === undefined) {
@@ -1261,4 +1428,17 @@ async function writeEvidence(input: {
   } catch {
     return undefined;
   }
+}
+
+/** Where a case's screenshot steps save: beside its evidence, kept whatever the evidence mode. */
+function screenshotDir(spec: QaCase, attempt: number, input: RunInput): string | undefined {
+  if (input.evidenceRoot === undefined) return undefined;
+  const caseDir = spec.id.replace(/[^a-zA-Z0-9._-]+/g, "__");
+  return join(
+    input.evidenceRoot,
+    input.runId ?? "manual",
+    caseDir,
+    `attempt-${attempt}`,
+    "screenshots",
+  );
 }

@@ -43,6 +43,21 @@ older one.
 | `recoverSessions` | boolean | `true` | `serve` | Close sessions left open by a previous process at startup. |
 | `logLevel` | `debug` \| `info` \| `warn` \| `error` | `"info"` | `serve` | Structured log threshold. |
 
+### The `qa` block
+
+`portolan qa init` adds a `qa` block. Its main keys:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `baseUrl` | string | the top-level `baseUrl`, else `http://127.0.0.1:3000` | The app the cases run against. `QA_BASE_URL` overrides it. `qa doctor` warns when it differs from the top-level `baseUrl`. |
+| `timeoutMs` | integer ≥ 1 | `15000` | How long a step or check waits before it fails. `qa run --timeout` overrides it. |
+| `quietMs` | integer ≥ 0 | `750` | How long a page must stay unchanged before a step's capture. Every step pays it; lower it for a fast local app with no late rendering. |
+| `viewport` | object | browser default | `{ "width", "height", "device_scale_factor"?, "is_mobile"? }` for every case. A case's own `viewport` wins. |
+| `evidence` | `failures` \| `all` \| `none` | `"failures"` | When a case's evidence folder is written. Screenshot steps save whatever this is. |
+| `allowUnverified` | boolean | `false` | Run draft cases. |
+| `trustCommitted` | boolean | `false` | Also trust the verification `qa verify` wrote into a committed case file. For CI on a fresh clone; see the QA guide. |
+| `repeat`, `verifyRepeat` | integer ≥ 1 | `1`, `3` | Replays per run, and before a case is verified. |
+
 ## Example
 
 ```json

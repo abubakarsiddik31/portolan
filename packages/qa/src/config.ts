@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { LEGACY_CONFIG, PORTOLAN_DIR } from "@abubakarsiddiik/protocol";
 
 import { parseEnvironments, type QaEnvironment } from "./environments.js";
+import { type QaViewport, ViewportSchema } from "./spec.js";
 import { parseTools, type QaTool } from "./tools-config.js";
 
 export type EvidenceMode = "failures" | "all" | "none";
@@ -36,11 +37,20 @@ export type QaConfig = {
   evidence: EvidenceMode;
   maxCases: number;
   allowUnverified: boolean;
+  /** Trust a case's committed verification record (`qa.trustCommitted`); see `qa run --help`. */
+  trustCommitted: boolean;
   /** Capture a viewport screenshot with evidence. Off: it cannot be redacted. */
   screenshot: boolean;
   /** Substrings redacted from evidence and stored values. */
   redact: string[];
   chrome?: string;
+  /** The browser window for every case (`qa.viewport`); a case's own viewport wins. */
+  viewport?: QaViewport;
+  /**
+   * How long a page must stay unchanged before a step's capture
+   * (`qa.quietMs`, default 750). Lower it for a fast local app.
+   */
+  quietMs?: number;
   /** Named targets from the top-level `environments` block. */
   environments: Record<string, QaEnvironment>;
   /** External test tools an agent may run by name (`qa.tools`). */
@@ -73,6 +83,7 @@ const SHARED_QA_DEFAULTS: Omit<
   evidence: "failures",
   maxCases: 50,
   allowUnverified: false,
+  trustCommitted: false,
   screenshot: false,
   redact: ["password", "token", "secret", "authorization", "cookie"],
   environments: {},
@@ -107,6 +118,8 @@ export type LoadedQaConfig = {
   file?: string;
   /** True when the file existed but had no `qa` block. */
   missingBlock: boolean;
+  /** The top-level `baseUrl` (the app `portolan init --url` recorded), when set. */
+  projectBaseUrl?: string;
   /** Set when a legacy root config was used instead of `.portolan/config.json`. */
   legacy?: {
     file: string;
@@ -141,6 +154,7 @@ export function loadQaConfig(
   let raw: Record<string, unknown> = {};
   let missingBlock = true;
   let environments: Record<string, QaEnvironment> = {};
+  let projectBaseUrl: string | undefined;
 
   if (exists) {
     let parsed: unknown;
@@ -155,6 +169,8 @@ export function loadQaConfig(
     }
 
     environments = parseEnvironments((parsed as Record<string, unknown>).environments, file);
+    const top = (parsed as Record<string, unknown>).baseUrl;
+    if (typeof top === "string" && top.length > 0) projectBaseUrl = top;
 
     const block = (parsed as Record<string, unknown>)[QA_CONFIG_KEY];
     if (block !== undefined) {
@@ -171,10 +187,16 @@ export function loadQaConfig(
     warn(legacyNotice(file, root));
   }
 
+  // With no `qa.baseUrl`, QA tests the app the project was initialised for.
+  if (raw.baseUrl === undefined && projectBaseUrl !== undefined) {
+    raw = { ...raw, baseUrl: projectBaseUrl };
+  }
+
   return {
     config: { ...mergeQaConfig(root, raw, file, env, defaults), environments },
     ...(exists ? { file } : {}),
     missingBlock,
+    ...(projectBaseUrl !== undefined ? { projectBaseUrl } : {}),
     ...(located.legacy && exists
       ? { legacy: { file, replacement: join(root, PORTOLAN_DIR, QA_CONFIG_FILE) } }
       : {}),
@@ -261,7 +283,7 @@ export function mergeQaConfig(
     result[key] = value;
   }
 
-  for (const key of ["headless", "allowUnverified", "screenshot"] as const) {
+  for (const key of ["headless", "allowUnverified", "trustCommitted", "screenshot"] as const) {
     const value = raw[key];
     if (value === undefined) continue;
     if (typeof value !== "boolean") {
@@ -285,6 +307,23 @@ export function mergeQaConfig(
   }
 
   result.tools = parseTools(raw.tools, source);
+
+  if (raw.viewport !== undefined) {
+    const parsed = ViewportSchema.safeParse(raw.viewport);
+    if (!parsed.success) {
+      throw new Error(
+        `${source}: "viewport" must be { width, height, device_scale_factor?, is_mobile? } with sizes 200-4000`,
+      );
+    }
+    result.viewport = parsed.data;
+  }
+
+  if (raw.quietMs !== undefined) {
+    if (typeof raw.quietMs !== "number" || !Number.isInteger(raw.quietMs) || raw.quietMs < 0) {
+      throw new Error(`${source}: "quietMs" must be an integer >= 0`);
+    }
+    result.quietMs = raw.quietMs;
+  }
 
   if (raw.chrome !== undefined) {
     if (typeof raw.chrome !== "string" || raw.chrome.length === 0) {

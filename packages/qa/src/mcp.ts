@@ -212,12 +212,15 @@ export function createQaMcpServer(service: QaService, deps: QaMcpDeps = {}): Mcp
         changed: z.boolean().optional(),
         repeat: z.number().int().min(1).max(10).optional(),
         allow_unverified: z.boolean().optional(),
+        /** How long a step or check waits before failing; lower it while writing a case. */
+        timeout_ms: z.number().int().min(100).max(120_000).optional(),
         ...ENVIRONMENT_INPUT,
       },
     },
     async (input) =>
       guarded(async () => {
         const result = await qa.run(selectionOf(input), {
+          ...(input.timeout_ms !== undefined ? { timeoutMs: input.timeout_ms } : {}),
           ...environmentOf(input),
           ...(input.repeat !== undefined ? { repeat: input.repeat } : {}),
           ...(input.allow_unverified !== undefined
@@ -231,6 +234,8 @@ export function createQaMcpServer(service: QaService, deps: QaMcpDeps = {}): Mcp
           summary: result.summary,
           results: result.results.slice(0, MAX_RESULTS).map(withoutEvents),
           omitted: Math.max(0, result.results.length - MAX_RESULTS),
+          // Matched cases that did not run: never silent.
+          ...(result.skipped.length > 0 ? { skipped: result.skipped } : {}),
         };
       })(),
   );

@@ -217,3 +217,75 @@ describe("bootstrapFromTraces", () => {
     ).toBe("sign_in");
   });
 });
+
+describe("names without data", () => {
+  const segment = (name: string) => ({
+    index: 0,
+    start: 0,
+    end: 0,
+    actions: [
+      act({ do: "click", ref: "e1", name, role: "button", v: 1, url: "http://app.example/notes" }),
+    ],
+    reason: "last act",
+  });
+
+  it("drops a count from a facet's name so it survives the count changing", () => {
+    expect(nameFromSegment(segment("All 122"))).toBe("all");
+    expect(nameFromSegment(segment("All 123"))).toBe("all");
+    expect(nameFromSegment(segment("Analyses 94"))).toBe("analyses");
+    expect(nameFromSegment(segment("Inbox (12)"))).toBe("inbox");
+  });
+
+  it("keeps a leading number, which is a label", () => {
+    expect(nameFromSegment(segment("30 days"))).toBe("op_30_days");
+  });
+});
+
+describe("destructive clicks", () => {
+  const discard = (effects: Effect[] = []) =>
+    trace([
+      act({
+        do: "click",
+        ref: "e1",
+        name: "DISCARD",
+        role: "button",
+        v: 1,
+        url: "http://app.example/inbox",
+        effects,
+      }),
+    ]);
+
+  it("are irreversible even when the click only revealed a confirm button", async () => {
+    const result = await bootstrapFromTraces({
+      site: "notes",
+      origins: ["http://app.example"],
+      traces: [discard()],
+    });
+    expect(result.candidates[0]?.op).toMatchObject({
+      name: "discard",
+      effect: "irreversible",
+      confirm: true,
+    });
+    expect(result.candidates[0]?.tier).toBe("ui");
+  });
+
+  it("leave an ordinary click a read", async () => {
+    const result = await bootstrapFromTraces({
+      site: "notes",
+      origins: ["http://app.example"],
+      traces: [
+        trace([
+          act({
+            do: "click",
+            ref: "e1",
+            name: "Show more",
+            role: "button",
+            v: 1,
+            url: "http://app.example/inbox",
+          }),
+        ]),
+      ],
+    });
+    expect(result.candidates[0]?.op.effect).toBe("read");
+  });
+});

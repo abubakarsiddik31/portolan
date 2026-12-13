@@ -159,8 +159,16 @@ function nextSteps(status: MapStatus, input: StatusInput): string[] {
     steps.push(`portolan map record --gaps ${site}  (${status.coverage?.missing} missing)`);
   }
   if (status.last_build !== undefined && status.last_build.failures.length > 0) {
+    // A write held for --verify-writes (or a cost op for --allow-cost) is not
+    // fixed by --verify alone; name the flag its reason asks for.
+    const flags = new Set(["--verify"]);
+    for (const failure of status.last_build.failures) {
+      for (const match of failure.reason.matchAll(/--(verify-writes|allow-cost)\b/g)) {
+        flags.add(match[0]);
+      }
+    }
     steps.push(
-      `look at the ${status.last_build.failures.length} failure reason(s) in the last build, then rerun with --verify`,
+      `look at the ${status.last_build.failures.length} failure reason(s) in the last build, then rerun with ${[...flags].join(" ")}`,
     );
   }
   if (steps.length === 0)

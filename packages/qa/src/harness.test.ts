@@ -84,6 +84,23 @@ describe("qaInit", () => {
     expect(config.qa.baseUrl).toBe("http://127.0.0.1:4000");
   });
 
+  it("inherits the top-level baseUrl portolan init recorded (#218)", () => {
+    const root = mkdtempSync(join(tmpdir(), "portolan-qa-init-"));
+    mkdirSync(join(root, ".portolan"), { recursive: true });
+    writeFileSync(
+      join(root, ".portolan", "config.json"),
+      JSON.stringify({ site: "min", baseUrl: "http://127.0.0.1:18081" }),
+      "utf8",
+    );
+
+    qaInit({ root });
+
+    const config = JSON.parse(readFileSync(join(root, ".portolan", "config.json"), "utf8")) as {
+      qa: { baseUrl: string };
+    };
+    expect(config.qa.baseUrl).toBe("http://127.0.0.1:18081");
+  });
+
   it("adopts a legacy root config instead of dropping its qa settings", () => {
     const root = mkdtempSync(join(tmpdir(), "portolan-qa-init-"));
     writeFileSync(

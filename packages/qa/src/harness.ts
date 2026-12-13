@@ -111,10 +111,12 @@ export function qaInit(options: QaInitOptions = {}): QaInitResult {
       : {};
 
   const configuredBaseUrl = typeof existingQa.baseUrl === "string" ? existingQa.baseUrl : undefined;
+  // `portolan init --url` records the app's URL at the top level; QA tests the same app.
+  const projectBaseUrl = typeof config.baseUrl === "string" ? config.baseUrl : undefined;
   const baseUrl =
     force && options.baseUrl !== undefined
       ? options.baseUrl
-      : (configuredBaseUrl ?? options.baseUrl ?? DEFAULT_QA_CONFIG.baseUrl);
+      : (configuredBaseUrl ?? options.baseUrl ?? projectBaseUrl ?? DEFAULT_QA_CONFIG.baseUrl);
 
   config[QA_CONFIG_KEY] = { ...existingQa, baseUrl };
 
@@ -338,7 +340,9 @@ environments, their profiles, and whether each has a saved session. Then pass
 ## Rules
 
 - Never mark a case verified by editing its JSON. Use \`qa_verify\`.
-- Never run unverified cases in CI without \`allow_unverified\`.
+- In CI, a fresh clone has no verification database: run with \`--trust-committed\`
+  (trusts the \`verifiedSha\` that \`qa verify\` wrote into each reviewed case file) or
+  \`--allow-unverified\` (runs drafts too). Never edit \`verifiedSha\` by hand.
 - Never retry a write whose result is \`unknown_outcome\`.
 - Keep evidence out of git; \`.portolan/state/\` is ignored.
 - If the diff selects nothing, say so and ask whether to run a suite.

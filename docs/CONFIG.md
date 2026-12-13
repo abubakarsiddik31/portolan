@@ -121,8 +121,9 @@ be mapped or run unattended.
   "allow": ["localhost:5173", "localhost:8000"],
   "rules": [
     { "category": "cost", "request": "POST */ask/stream*", "reason": "LLM call" },
-    { "category": "destructive", "label": "\\bdelete\\b" },
-    { "category": "dev-only", "label": "^Open Tanstack query devtools$" }
+    { "category": "destructive", "label": "\\b(archive|unpublish)\\b" },
+    { "category": "dev-only", "label": "^Open Tanstack query devtools$" },
+    { "category": "disabled_by_design", "label": "^(Prev|Send)$", "reason": "needs a page or input" }
   ],
   "writes": ["New Title"]
 }
@@ -133,11 +134,19 @@ be mapped or run unattended.
 - A rule matches a control's accessible name (`label`, a regex), a request its
   recorded run fired (`request`, a method and a URL glob), or both.
 - A control that matches is `excluded` in `capabilities.json` with the reason
-  `category: reason`. The shipped rules cover sign-out, delete, billing, and page
-  chrome; yours are added to them.
-- A recorded op whose run fired a `cost` or `destructive` request is marked
-  `write` (or `irreversible` for a `ui` op) and is not verified unless
-  `map build --allow-cost` is passed.
+  `category: reason`. The shipped rules cover sign-out, billing, page chrome, and
+  destructive labels (delete, remove, destroy, revoke, discard, clear, reset,
+  purge, erase, wipe; `Clear filters` or `Reset zoom` only change the view and
+  are not matched); yours are added to them.
+- A `disabled_by_design` rule applies only while the control is disabled: it is
+  then `excluded` with that category instead of `unavailable`, and the same
+  control stays actionable wherever it is enabled. Use it for controls that are
+  off on purpose, such as `Prev` on the first page or `Send` before any input.
+- A recorded op whose run fired a `cost` or `destructive` request, or clicked a
+  control with a destructive label, is marked `write` (or `irreversible`, with
+  `confirm: true`, for a `ui` op) and is not verified unless
+  `map build --allow-cost` is passed. A click that only revealed a confirm
+  button sent nothing, so the label decides.
 - `writes` lists controls, by capability id or exact label, whose writes
   `map record --gaps` may record. It clicks every other control in a browser
   that refuses writes, and excludes one that sends a write as `category: write`

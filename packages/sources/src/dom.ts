@@ -7,7 +7,7 @@ import type {
   StateDef,
   UiStep,
 } from "@abubakarsiddiik/protocol";
-import { isIdLike, templateName } from "@abubakarsiddiik/protocol";
+import { DESTRUCTIVE_VERBS, isIdLike, stableLabel, templateName } from "@abubakarsiddiik/protocol";
 import {
   controlLabel,
   emptyReason,
@@ -61,6 +61,21 @@ export type DomDiscovery = {
   unreached?: string[];
   /** Pages that showed no controls, or ended on sign-in, and why. */
   empty?: Array<{ url: string; code: string; reason: string }>;
+  /**
+   * Record pages folded into one parametrised state (`/page/:slug`), with the
+   * per-record state ids they replace and the op that now opens them.
+   */
+  collapsed?: CollapsedRoute[];
+};
+
+export type CollapsedRoute = {
+  state: string;
+  pattern: string;
+  param: string;
+  /** The per-record state ids this state replaces. */
+  instances: string[];
+  /** The parametrised link op, when this crawl proposed one. */
+  op?: string;
 };
 
 const INPUT_ROLES = new Set([
@@ -89,7 +104,11 @@ const GENERIC_SUBMITS = new Set([
 const SUBMIT_VERBS =
   /^(log ?in|sign ?in|signin|submit|save|continue|create|search|checkout|apply|send|next|done|update|filter)[!.,]?$/i;
 
-const DESTRUCTIVE = /\/(logout|signout|sign-out|delete|remove|destroy|revoke)(\/|$|\?)/i;
+/** A link whose path ends the session or removes data is recorded, never followed. */
+const DESTRUCTIVE = new RegExp(
+  `/(logout|signout|sign-out|${DESTRUCTIVE_VERBS.join("|")})(/|$|\\?)`,
+  "i",
+);
 
 type NodeIndex = {
   byId: Map<string, SemanticNode>;
@@ -378,6 +397,18 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
     }
   }
 
+  const collapsed = collapseRecordRoutes({
+    states,
+    proposals,
+    tasks,
+    surface,
+    apiCalls,
+    pages,
+    marked,
+    reservedNames: options.reserved?.names ?? [],
+    reservedTargets: options.reserved?.linkTargets ?? [],
+  });
+
   const known = new Set([...states.values()].map((state) => routeShape(state.url ?? "")));
   const unreached = (options.routes ?? []).filter((route) => !known.has(routeShape(route)));
 
@@ -392,10 +423,290 @@ export async function discoverDom(options: DomDiscoverOptions): Promise<DomDisco
     pages: [...pages],
     ...(unreached.length > 0 ? { unreached } : {}),
     ...(empty.length > 0 ? { empty } : {}),
+    ...(collapsed.length > 0 ? { collapsed } : {}),
     ...(queued > 0 && (visited.length >= maxPages || proposals.length >= maxOps)
       ? { truncated: { limit, value: limit === "max-pages" ? maxPages : maxOps, queued } }
       : {}),
   };
+}
+
+/**
+ * Sibling record pages fold into one state at this many distinct values. Two
+ * could be a pair of hand-made pages; three pages that differ only in one
+ * hyphenated path segment are one route showing data.
+ */
+export const RECORD_ROUTE_MIN = 3;
+
+/**
+ * A path segment that names a record rather than a section: words joined by
+ * `-`, `_`, `.` or `~` (`concepts-cap-theorem`, `read_the_paper`). A single
+ * word (`settings`, `new`, `edit`) is structure and stays its own state.
+ * Ids (`123`, `p_101`, UUIDs) are already parametrised by `isIdLike`.
+ */
+const RECORD_KEY = /^[a-z0-9]+(?:[-_.~][a-z0-9]+)+$/i;
+
+/**
+ * Fold per-record states into one parametrised state and one link op.
+ *
+ * A crawl clicks the records a list happens to show, so `/page/concepts-cap-theorem`
+ * and `/page/inbox-read-the-calvin-paper` used to become two states and two
+ * `open_page_*` ops named after the data. When at least {@link RECORD_ROUTE_MIN}
+ * states share every path segment but one, that segment is not the first
+ * (a top-level `/about` is structure), and every differing value is a record
+ * key, they become `/page/:slug` and one `open_page` op with a required `slug`
+ * parameter, sampled from the records seen. Everything that pointed at the
+ * per-record states (ops, the surface, API calls) points at the new state.
+ */
+function collapseRecordRoutes(input: {
+  states: Map<string, StateDef>;
+  proposals: OpProposal[];
+  tasks: DraftTask[];
+  surface: SurfaceAction[];
+  apiCalls: ApiCall[];
+  pages: Set<string>;
+  marked: Map<string, { marks: StateDef["marks"]; visits: number }>;
+  reservedNames: string[];
+  reservedTargets: string[];
+}): CollapsedRoute[] {
+  type Member = { state: StateDef; value: string };
+  const groups = new Map<string, { position: number; parts: string[]; members: Member[] }>();
+
+  for (const state of input.states.values()) {
+    if (state.url === undefined || state.url.includes("?")) continue;
+    const parts = state.url.split("/").filter((part) => part.length > 0);
+    for (let position = 1; position < parts.length; position += 1) {
+      const value = parts[position];
+      if (value === undefined || !RECORD_KEY.test(value)) continue;
+      const shape = parts.map((part, at) => (at === position ? "*" : part)).join("/");
+      const key = `${position}\u0000${shape}`;
+      const group = groups.get(key) ?? { position, parts, members: [] };
+      group.members.push({ state, value });
+      groups.set(key, group);
+    }
+  }
+
+  const claimed = new Set<string>();
+  const results: CollapsedRoute[] = [];
+  const rename = new Map<string, string>();
+  const removedOps = new Set<string>();
+
+  const ordered = [...groups.values()].sort((a, b) => b.members.length - a.members.length);
+  for (const group of ordered) {
+    const members = group.members.filter((member) => !claimed.has(member.state.id));
+    if (new Set(members.map((member) => member.value)).size < RECORD_ROUTE_MIN) continue;
+    for (const member of members) claimed.add(member.state.id);
+
+    const taken = new Set(
+      group.parts.filter((part) => part.startsWith(":")).map((part) => part.slice(1)),
+    );
+    let param = "slug";
+    for (let suffix = 2; taken.has(param); suffix += 1) param = `slug_${suffix}`;
+    const pattern = `/${group.parts
+      .map((part, at) => (at === group.position ? `:${param}` : part))
+      .join("/")}`;
+
+    for (const member of members) input.states.delete(member.state.id);
+    const base = stateId(pattern);
+    let id = base;
+    for (let suffix = 2; input.states.has(id); suffix += 1) id = `${base}_${suffix}`;
+
+    // One visit cannot tell the page's heading from the record's name, so the
+    // marks are the ones every visited record agreed on, from two visits up.
+    let marks: StateDef["marks"] | undefined;
+    let visits = 0;
+    for (const member of members) {
+      const seen = input.marked.get(member.state.id);
+      if (seen === undefined) continue;
+      visits += seen.visits;
+      marks =
+        marks === undefined
+          ? seen.marks
+          : marks.filter((mark) =>
+              seen.marks.some((other) => other.role === mark.role && other.name === mark.name),
+            );
+    }
+    const state: StateDef = { id, url: pattern, marks: visits >= 2 ? (marks ?? []) : [] };
+    input.states.set(id, state);
+    input.marked.set(id, { marks: marks ?? [], visits });
+    for (const member of members) rename.set(member.state.id, id);
+
+    results.push({
+      state: id,
+      pattern,
+      param,
+      instances: members.map((member) => member.state.id),
+    });
+  }
+
+  if (results.length === 0) return results;
+  const to = (stateId: string): string => rename.get(stateId) ?? stateId;
+
+  // The per-record link ops become one parametrised op per collapsed state.
+  type Link = {
+    route: string;
+    params: JsonSchema;
+    required: string[];
+    sample: Record<string, unknown>;
+    from: string;
+    label: string;
+    context?: OpContext;
+  };
+  const names = new Set<string>(input.reservedNames);
+  const links = new Map<string, Link[]>();
+  const addLink = (target: string, link: Link): void => {
+    links.set(to(target), [...(links.get(to(target)) ?? []), link]);
+  };
+  for (const proposal of input.proposals) {
+    const target = proposal.op.to[0];
+    const impl = proposal.op.impls[0];
+    const isLink =
+      proposal.op.effect === "read" &&
+      proposal.op.to.length === 1 &&
+      target !== undefined &&
+      rename.has(target) &&
+      proposal.op.impls.length === 1 &&
+      impl?.tier === "url";
+    if (!isLink) {
+      names.add(proposal.op.name);
+      continue;
+    }
+    removedOps.add(proposal.op.name);
+    addLink(target, {
+      route: impl.route,
+      params: proposal.op.params,
+      required: (proposal.op.params.required as string[] | undefined) ?? [],
+      sample: proposal.sample_params?.[0] ?? {},
+      from: proposal.op.from[0] ?? target,
+      label: proposal.trigger?.name ?? proposal.op.summary,
+      ...(proposal.op.context !== undefined ? { context: proposal.op.context } : {}),
+    });
+  }
+  const proposed = new Set(links.keys());
+  // A map update reserves the per-record targets an older map opens, so the
+  // crawl proposed no op for them; the links it saw still say where they go.
+  for (const action of input.surface) {
+    if (action.kind !== "link" || action.target === undefined || action.href === undefined) {
+      continue;
+    }
+    if (!rename.has(action.target) || proposed.has(to(action.target))) continue;
+    const route = routeTemplate(new URL(action.href, "http://portolan.local"));
+    addLink(action.target, {
+      route: route.route,
+      params: propertiesFrom(route.params),
+      required: route.required,
+      sample: route.values,
+      from: action.page,
+      label: action.name,
+    });
+  }
+
+  const kept = input.proposals.filter((proposal) => !removedOps.has(proposal.op.name));
+  for (const result of results) {
+    const members = links.get(result.state) ?? [];
+    const first = members[0];
+    if (first === undefined || input.reservedTargets.includes(result.state)) continue;
+
+    const position = result.pattern
+      .split("/")
+      .filter((part) => part.length > 0)
+      .indexOf(`:${result.param}`);
+    const valueAt = (route: string): string | undefined =>
+      (route.split("?")[0] ?? "").split("/").filter((part) => part.length > 0)[position];
+    const [path = "", query] = first.route.split("?");
+    const segments = path.split("/").filter((part) => part.length > 0);
+    segments[position] = `{${result.param}}`;
+    const route = `/${segments.join("/")}${query !== undefined ? `?${query}` : ""}`;
+
+    const properties = {
+      ...((first.params.properties as Record<string, JsonSchema> | undefined) ?? {}),
+      [result.param]: { type: "string" } as JsonSchema,
+    };
+    const required = [...new Set([...first.required, result.param])];
+    const samples = new Map<string, Record<string, unknown>>();
+    for (const member of members) {
+      const value = valueAt(member.route);
+      if (value === undefined) continue;
+      const sample = { ...member.sample, [result.param]: value };
+      samples.set(JSON.stringify(sample), sample);
+    }
+
+    // The record's name is data: keep where the link sits, not what it says.
+    const { control: _control, subject: _subject, ...context } = first.context ?? {};
+    const name = uniqueName(`open_${result.state}`, names);
+    result.op = name;
+    kept.push({
+      op: readLinkOp({
+        name,
+        route,
+        params: { type: "object", properties },
+        required,
+        from: to(first.from),
+        to: result.state,
+        summary: clampSummary(`Open ${result.pattern} for a given ${result.param}.`),
+        ...(Object.keys(context).length > 0 ? { context } : {}),
+      }),
+      source: "dom",
+      provenance: `${members.length} link${members.length === 1 ? "" : "s"} to ${result.pattern} (${result.instances.length} records seen)`,
+      confidence: "high",
+      trigger: { kind: "link", name: first.label, page: to(first.from) },
+      sample_params: [...samples.values()],
+    });
+  }
+
+  // Ops on a record page now start on the collapsed state; the same form on
+  // every record page is one op.
+  const seenOps = new Set<string>();
+  const proposals: OpProposal[] = [];
+  for (const proposal of kept) {
+    proposal.op.from = [...new Set(proposal.op.from.map(to))];
+    proposal.op.to = [...new Set(proposal.op.to.map(to))];
+    if (proposal.trigger !== undefined) proposal.trigger.page = to(proposal.trigger.page);
+    const key = JSON.stringify([
+      proposal.op.from,
+      proposal.op.to,
+      proposal.op.effect,
+      proposal.op.impls,
+    ]);
+    if (seenOps.has(key)) {
+      removedOps.add(proposal.op.name);
+      continue;
+    }
+    seenOps.add(key);
+    proposals.push(proposal);
+  }
+  input.proposals.splice(0, input.proposals.length, ...proposals);
+
+  const tasks = input.tasks.filter((task) => task.op === undefined || !removedOps.has(task.op));
+  input.tasks.splice(0, input.tasks.length, ...tasks);
+
+  // The surface: one control per collapsed page, enabled if any record enabled it.
+  const surfaceSeen = new Map<string, SurfaceAction>();
+  const surface: SurfaceAction[] = [];
+  for (const action of input.surface) {
+    action.page = to(action.page);
+    if (action.target !== undefined) action.target = to(action.target);
+    const key =
+      action.kind === "link" && action.target !== undefined
+        ? `link\u0000${action.target}`
+        : `${action.page}\u0000${action.kind}\u0000${action.name.toLowerCase()}\u0000${action.context?.section ?? ""}`;
+    const seen = surfaceSeen.get(key);
+    if (seen !== undefined) {
+      if (seen.disabled === true && action.disabled !== true) delete seen.disabled;
+      continue;
+    }
+    surfaceSeen.set(key, action);
+    surface.push(action);
+  }
+  input.surface.splice(0, input.surface.length, ...surface);
+
+  for (const call of input.apiCalls) call.page = to(call.page);
+  for (const page of [...input.pages]) {
+    if (!rename.has(page)) continue;
+    input.pages.delete(page);
+    input.pages.add(to(page));
+  }
+
+  return results;
 }
 
 function formResult(input: {
@@ -440,7 +751,9 @@ function formResult(input: {
   for (const field of fields) field.name = uniqueName(field.name, names);
 
   const first = fields[0];
-  const base = slug(submit.name.length > 0 ? submit.name : (input.form.name ?? "submit"));
+  // `Send 3` names the same form as `Send 4`: the data is not the op.
+  const label = stableLabel(submit.name);
+  const base = slug(label.length > 0 ? label : (input.form.name ?? "submit"));
   const name = uniqueName(
     GENERIC_SUBMITS.has(base) && first !== undefined ? `${base}_${first.name}` : base,
     input.usedNames,

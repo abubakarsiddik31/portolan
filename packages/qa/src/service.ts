@@ -32,16 +32,19 @@ import {
   type RunOutcome,
   replaySteps,
   runCases,
+  type SuiteHooks,
 } from "./runner.js";
 import {
   caseContentSha,
   caseMatchesSuite,
+  effectiveStatus,
   type LoadedCase,
   loadCases,
   loadSuites,
   type QaCase,
   type QaLocator,
   type QaSuite,
+  type QaViewport,
   readCaseFile,
   writeCaseFile,
 } from "./spec.js";
@@ -51,6 +54,7 @@ import {
   type CaseRow,
   QaStore,
   type RunReport,
+  type SyncReport,
 } from "./store.js";
 import type { QaSubstrate } from "./types.js";
 
@@ -63,6 +67,13 @@ export type Selection = {
   baseRef?: string;
   includeQuarantined?: boolean;
   max?: number;
+  /**
+   * Also trust a case whose committed file carries a `verifiedSha` that
+   * matches its content (written by `qa verify`). Off by default: a file is a
+   * claim anyone can edit. For CI on a fresh clone, where the database that
+   * records local verification does not exist, and the PR diff is reviewed.
+   */
+  trustCommitted?: boolean;
 };
 
 export type ResolvedSelection = {
@@ -70,7 +81,13 @@ export type ResolvedSelection = {
   plan?: Plan;
   trusted: string[];
   unverified: string[];
+  /** Trusted only because of `trustCommitted`: their file's verification record. */
+  trustedFromFile: string[];
+  /** Cases the selection matched but that will not run, and why. Never silent. */
+  skipped: SkippedCase[];
 };
+
+export type SkippedCase = { case_id: string; reason: "orphaned" | "disabled" | "quarantined" };
 
 export type RunOptions = {
   /** Named environment to run against, by name. */
@@ -81,12 +98,18 @@ export type RunOptions = {
   allowUnverified?: boolean;
   evidence?: "failures" | "all" | "none";
   trigger?: string;
+  /** How long a step or check waits before it fails; overrides qa.timeoutMs. */
+  timeoutMs?: number;
 };
 
 export type RunResult = {
   run_id: string;
   summary: RunOutcome["summary"];
   results: CaseResult[];
+  /** Matched cases that were not run (orphaned, disabled, quarantined). */
+  skipped: SkippedCase[];
+  /** Cases trusted from their committed verification record (`--trust-committed`). */
+  trusted_from_file: string[];
 };
 
 export type VerifyReport = {
@@ -145,6 +168,8 @@ export class QaService {
   private readonly createSubstrate?: CreateSubstrate;
   private readonly home: string | undefined;
   private readonly ledger: WriteLedger | undefined;
+  /** What implicit syncs changed since `sync()` last reported, so its numbers are real. */
+  private unreported: SyncReport = emptyReport();
 
   constructor(
     readonly config: QaConfig,
@@ -156,7 +181,15 @@ export class QaService {
     this.createSubstrate = deps.createSubstrate;
     this.home = deps.home;
     this.ledger = deps.ledger;
-    this.sync();
+    this.syncIndex();
+  }
+
+  /** Files → index, remembering what changed for the next `sync()` report. */
+  private syncIndex(): { cases: LoadedCase[]; report: SyncReport } {
+    const cases = loadCases(this.config.cases);
+    const report = this.store.syncSpecs({ cases, suites: loadSuites(this.config.suites) });
+    this.unreported = mergeReports(this.unreported, report);
+    return { cases, report };
   }
 
   close(): void {
@@ -169,8 +202,9 @@ export class QaService {
     /** Write cases that say they have no op to point at yet. */
     pending: Array<{ id: string; reason: string }>;
   } {
-    const cases = loadCases(this.config.cases);
-    const report = this.store.syncSpecs({ cases, suites: loadSuites(this.config.suites) });
+    const { cases } = this.syncIndex();
+    const report = this.unreported;
+    this.unreported = emptyReport();
     const specs = cases.map((item) => item.spec);
 
     return {
@@ -183,13 +217,24 @@ export class QaService {
     };
   }
 
+  /** Remove orphaned case rows; `history` also removes their run results. */
+  prune(options: { history?: boolean } = {}): string[] {
+    this.syncIndex();
+    return this.store.pruneOrphans(options);
+  }
+
+  /** Case files on disk with their raw-text hashes, for `qa doctor`'s drift check. */
+  caseFiles(): Array<{ id: string; sha: string }> {
+    return loadCases(this.config.cases).map((item) => ({ id: item.spec.id, sha: item.sha }));
+  }
+
   list(filter: CaseFilter = {}): CaseRow[] {
-    this.sync();
+    this.syncIndex();
     return this.store.listCases(filter);
   }
 
   caseRead(id: string): { spec: QaCase; row: CaseRow; path: string } {
-    this.sync();
+    this.syncIndex();
     const found = this.store.getCase(id);
     if (found === undefined) throw new QaError("not_found", `no case "${id}"`);
     return { ...found, path: found.row.file_path };
@@ -238,7 +283,7 @@ export class QaService {
       throw new QaError("invalid_request", "generate needs from_spec or from_trace");
     }
 
-    this.sync();
+    this.syncIndex();
     if (this.store.getCase(generated.spec.id) !== undefined) {
       throw new QaError(
         "invalid_request",
@@ -272,7 +317,7 @@ export class QaService {
     env?: string;
     as?: string;
   }): Promise<RepairReport> {
-    this.sync();
+    this.syncIndex();
     const target0 = this.target(input);
     const found = this.store.getCase(input.caseId);
     if (found === undefined) throw new QaError("not_found", `no case "${input.caseId}"`);
@@ -422,19 +467,21 @@ export class QaService {
   }
 
   select(selection: Selection = {}): ResolvedSelection {
-    this.sync();
+    this.syncIndex();
     const all = loadCases(this.config.cases);
     const rows = new Map(this.store.listCases().map((row) => [row.id, row]));
-    const excluded = new Set<string>();
+    const excluded = new Map<string, SkippedCase["reason"]>();
 
     for (const row of rows.values()) {
-      if (row.status === "orphaned" || row.status === "disabled") excluded.add(row.id);
+      if (row.status === "orphaned" || row.status === "disabled") excluded.set(row.id, row.status);
       if (row.status === "quarantined" && selection.includeQuarantined !== true) {
-        excluded.add(row.id);
+        excluded.set(row.id, "quarantined");
       }
     }
 
-    let chosen: LoadedCase[] = all.filter((item) => !excluded.has(item.spec.id));
+    // Filter everything first and drop the excluded at the end, so a case the
+    // selection matched but will not run is reported instead of vanishing.
+    let chosen: LoadedCase[] = all;
     let plan: Plan | undefined;
 
     if (selection.changed === true) {
@@ -462,14 +509,30 @@ export class QaService {
       chosen = chosen.filter((item) => item.spec.tags.some((tag) => tags.has(tag)));
     }
 
+    const skipped: SkippedCase[] = chosen.flatMap((item) => {
+      const reason = excluded.get(item.spec.id);
+      return reason === undefined ? [] : [{ case_id: item.spec.id, reason }];
+    });
+    chosen = chosen.filter((item) => !excluded.has(item.spec.id));
     if (selection.max !== undefined) chosen = chosen.slice(0, selection.max);
 
-    const trusted = chosen
-      .filter((item) => {
-        const row = rows.get(item.spec.id);
-        return row?.status === "verified" && row.verified_sha === caseContentSha(item.spec);
-      })
-      .map((item) => item.spec.id);
+    const inDatabase = new Set(
+      chosen
+        .filter((item) => {
+          const row = rows.get(item.spec.id);
+          return row?.status === "verified" && row.verified_sha === caseContentSha(item.spec);
+        })
+        .map((item) => item.spec.id),
+    );
+    const trustCommitted = selection.trustCommitted ?? this.config.trustCommitted;
+    const trustedFromFile = trustCommitted
+      ? chosen
+          .filter(
+            (item) => !inDatabase.has(item.spec.id) && effectiveStatus(item.spec) === "verified",
+          )
+          .map((item) => item.spec.id)
+      : [];
+    const trusted = [...inDatabase, ...trustedFromFile];
     const trustedSet = new Set(trusted);
     const unverified = chosen
       .filter((item) => !trustedSet.has(item.spec.id))
@@ -480,6 +543,8 @@ export class QaService {
       ...(plan !== undefined ? { plan } : {}),
       trusted,
       unverified,
+      trustedFromFile,
+      skipped,
     };
   }
 
@@ -494,6 +559,8 @@ export class QaService {
       }),
     );
     const resolved = { ...selected, cases: selected.cases.filter((spec) => !broken.has(spec.id)) };
+    const hooks =
+      selection.suite === undefined ? undefined : suiteHooks(this.suite(selection.suite));
     const run = this.store.startRun({
       base_url: target.baseUrl,
       trigger: options.trigger ?? "manual",
@@ -519,10 +586,12 @@ export class QaService {
         headless: this.config.headless,
         ...(this.config.chrome !== undefined ? { executablePath: this.config.chrome } : {}),
         ...(this.createSubstrate !== undefined ? { createSubstrate: this.createSubstrate } : {}),
-        timeoutMs: this.config.timeoutMs,
+        timeoutMs: options.timeoutMs ?? this.config.timeoutMs,
         evidence: options.evidence ?? this.config.evidence,
         evidenceRoot: this.config.runs,
         runId: run.id,
+        ...this.browserOptions(),
+        ...(hooks !== undefined ? { hooks } : {}),
         allowUnverified: options.allowUnverified ?? this.config.allowUnverified,
         trusted: resolved.trusted,
         screenshot: this.config.screenshot,
@@ -579,7 +648,13 @@ export class QaService {
     const failed = outcome.summary.fail > 0 || outcome.summary.error > 0;
     this.store.finishRun(run.id, failed ? "failed" : "passed");
 
-    return { run_id: run.id, summary: outcome.summary, results: redacted };
+    return {
+      run_id: run.id,
+      summary: outcome.summary,
+      results: redacted,
+      skipped: selected.skipped,
+      trusted_from_file: selected.trustedFromFile,
+    };
   }
 
   async verify(
@@ -590,6 +665,8 @@ export class QaService {
     const resolved = this.select(selection);
     const repeat = options.repeat ?? this.config.verifyRepeat;
     const reports: VerifyReport[] = [];
+    const hooks =
+      selection.suite === undefined ? undefined : suiteHooks(this.suite(selection.suite));
 
     for (const spec of resolved.cases) {
       const results: CaseResult[] = [];
@@ -604,6 +681,8 @@ export class QaService {
           ...(this.config.chrome !== undefined ? { executablePath: this.config.chrome } : {}),
           ...(this.createSubstrate !== undefined ? { createSubstrate: this.createSubstrate } : {}),
           timeoutMs: this.config.timeoutMs,
+          ...this.browserOptions(),
+          ...(hooks !== undefined ? { hooks } : {}),
           evidence: "none",
           allowUnverified: true,
           trusted: [spec.id],
@@ -695,7 +774,46 @@ export class QaService {
       covered_by,
     }));
 
-    this.store.putCoverage("current", entries);
+    const all = [...entries, ...this.opCoverage(cases)];
+    this.store.putCoverage("current", all);
+    return all;
+  }
+
+  /**
+   * Every op in the latest map of each site, with the cases that use it: as
+   * the case's map link, or as an `op` step in setup or steps. An op with no
+   * case is listed with an empty `covered_by`, so the gap is visible.
+   */
+  private opCoverage(
+    cases: LoadedCase[],
+  ): Array<{ kind: string; key: string; covered_by: string[] }> {
+    if (!existsSync(this.config.maps)) return [];
+    const used = new Map<string, string[]>();
+    const add = (site: string, op: string, id: string) => {
+      const key = `${site}.${op}`;
+      const list = used.get(key) ?? [];
+      if (!list.includes(id)) used.set(key, [...list, id]);
+    };
+
+    for (const item of cases) {
+      const site = item.spec.map?.site;
+      if (site === undefined) continue;
+      if (item.spec.map !== undefined && "op" in item.spec.map)
+        add(site, item.spec.map.op, item.spec.id);
+      for (const step of [...item.spec.setup, ...item.spec.steps]) {
+        if ("op" in step) add(site, step.op, item.spec.id);
+      }
+    }
+
+    const entries: Array<{ kind: string; key: string; covered_by: string[] }> = [];
+    for (const site of readdirSync(this.config.maps, { withFileTypes: true })) {
+      if (!site.isDirectory()) continue;
+      const map = this.loadMap(site.name);
+      for (const op of map?.ops ?? []) {
+        const key = `${site.name}.${op.name}`;
+        entries.push({ kind: "op", key, covered_by: used.get(key) ?? [] });
+      }
+    }
     return entries;
   }
 
@@ -813,6 +931,14 @@ export class QaService {
     return undefined;
   }
 
+  /** Window size and settle window from config, for every browser this service opens. */
+  private browserOptions(): { viewport?: QaViewport; quietMs?: number } {
+    return {
+      ...(this.config.viewport !== undefined ? { viewport: this.config.viewport } : {}),
+      ...(this.config.quietMs !== undefined ? { quietMs: this.config.quietMs } : {}),
+    };
+  }
+
   private suite(name: string): QaSuite {
     const suite = loadSuites(this.config.suites).find((item) => item.spec.name === name);
     if (suite === undefined) {
@@ -884,4 +1010,40 @@ function gitValue(root: string, args: string[]): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function emptyReport(): SyncReport {
+  return { cases: 0, suites: 0, added: [], changed: [], orphaned: [], restored: [] };
+}
+
+/**
+ * Fold a later sync into an earlier one. A case that was orphaned and then
+ * restored (or the reverse) between two reports ends in its latest state.
+ */
+function mergeReports(before: SyncReport, after: SyncReport): SyncReport {
+  const union = (a: string[], b: string[]) => [...new Set([...a, ...b])];
+  const orphaned = union(
+    before.orphaned.filter((id) => !after.restored.includes(id)),
+    after.orphaned,
+  );
+  const restored = union(
+    before.restored.filter((id) => !after.orphaned.includes(id)),
+    after.restored,
+  );
+  return {
+    cases: after.cases,
+    suites: after.suites,
+    added: union(before.added, after.added).filter((id) => !orphaned.includes(id)),
+    changed: union(before.changed, after.changed),
+    orphaned,
+    restored,
+  };
+}
+
+function suiteHooks(suite: QaSuite): SuiteHooks | undefined {
+  if (suite.before_each === undefined && suite.after_each === undefined) return undefined;
+  return {
+    ...(suite.before_each !== undefined ? { before_each: suite.before_each } : {}),
+    ...(suite.after_each !== undefined ? { after_each: suite.after_each } : {}),
+  };
 }

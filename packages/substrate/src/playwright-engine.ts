@@ -67,6 +67,8 @@ export type PlaywrightEngineOptions = {
    * password.
    */
   storageState?: BrowserContextOptions["storageState"];
+  /** The window size, and whether it emulates a phone (touch, mobile meta viewport). */
+  viewport?: { width: number; height: number; deviceScaleFactor?: number; isMobile?: boolean };
   /**
    * When `storageState` is a file, merge the browser's session back into it
    * on `close()`. An app that rotates its refresh token on every use would
@@ -229,7 +231,7 @@ type ResolvedNode = {
 
 type CallResult = {
   result: { value?: unknown };
-  exceptionDetails?: { text?: string };
+  exceptionDetails?: { text?: string; exception?: { description?: string } };
 };
 
 /** Background work an automated session never needs; each Chrome costs memory. */
@@ -394,6 +396,17 @@ export class PlaywrightEngine implements Engine {
           ? { serviceWorkers: "block" as const }
           : {}),
         ...(options.storageState !== undefined ? { storageState: options.storageState } : {}),
+        ...(options.viewport !== undefined
+          ? {
+              viewport: { width: options.viewport.width, height: options.viewport.height },
+              ...(options.viewport.deviceScaleFactor !== undefined
+                ? { deviceScaleFactor: options.viewport.deviceScaleFactor }
+                : {}),
+              ...(options.viewport.isMobile !== undefined
+                ? { isMobile: options.viewport.isMobile, hasTouch: options.viewport.isMobile }
+                : {}),
+            }
+          : {}),
       });
       if (options.readOnly === true || options.readOnly === "actions") {
         await context.route("**/*", (route) => {
@@ -831,10 +844,7 @@ export class PlaywrightEngine implements Engine {
     })) as unknown as CallResult;
 
     if (response.exceptionDetails !== undefined) {
-      throw new EngineError(
-        "evaluate_failed",
-        response.exceptionDetails.text ?? "callFunctionOn failed",
-      );
+      throw new EngineError("evaluate_failed", exceptionMessage(response.exceptionDetails));
     }
 
     return response.result.value as T;
@@ -1502,21 +1512,39 @@ export class PlaywrightEngine implements Engine {
       return;
     }
 
-    await this.callOn(
+    // The option's value wins; its visible label is the fallback, matching
+    // how the custom-combobox path and a person read the control.
+    const picked = await this.callOn<{ ok: boolean; options: string[] }>(
       objectId,
       `function (value) {
-        if (!(this instanceof HTMLSelectElement)) {
-          throw new Error("target is not a select");
+        const options = Array.from(this.options);
+        const label = (option) => (option.label || option.textContent || "").trim();
+        const wanted = value.trim().toLowerCase();
+        const match =
+          options.find((option) => option.value === value) ??
+          options.find((option) => label(option) === value.trim()) ??
+          options.find((option) => label(option).toLowerCase() === wanted);
+        if (!match) {
+          return {
+            ok: false,
+            options: options.map((option) =>
+              label(option) === option.value ? option.value : label(option) + " (" + option.value + ")",
+            ),
+          };
         }
-        this.value = value;
-        if (this.value !== value) {
-          throw new Error("no option with value " + value);
-        }
+        this.value = match.value;
         this.dispatchEvent(new Event("input", { bubbles: true }));
         this.dispatchEvent(new Event("change", { bubbles: true }));
+        return { ok: true, options: [] };
       }`,
       [{ value }],
     );
+
+    if (!picked.ok) {
+      throw new EngineError("option_not_found", `no option with value or label "${value}"`, {
+        details: { options: picked.options },
+      });
+    }
   }
 
   /**
@@ -1563,22 +1591,63 @@ export class PlaywrightEngine implements Engine {
     await this.page.waitForTimeout(150);
   }
 
+  /**
+   * Check or uncheck through a real click, never by assigning `.checked`:
+   * React controlled inputs listen for the click, and restore the old value on
+   * the next render when only `.checked` and a change event are set. A click
+   * on a box that is already in the wanted state would undo it, so the click
+   * only happens when the state differs, and the state is read back after.
+   */
   private async setChecked(backendNodeId: number, checked: boolean): Promise<void> {
     const objectId = await this.resolveObject(backendNodeId);
-
-    await this.callOn(
+    const current = await this.callOn<boolean | null>(
       objectId,
-      `function (checked) {
-        if (!(this instanceof HTMLInputElement)) {
-          throw new Error("target is not an input");
-        }
-        this.checked = checked;
-        this.dispatchEvent(new Event("input", { bubbles: true }));
-        this.dispatchEvent(new Event("change", { bubbles: true }));
+      `function () {
+        if (this instanceof HTMLInputElement) return this.checked;
+        const aria = this.getAttribute("aria-checked");
+        return aria === null ? null : aria === "true";
       }`,
-      [{ value: checked }],
+      [],
     );
+
+    if (current === null) {
+      throw new EngineError("not_interactive", `node ${backendNodeId} is not a checkbox`, {
+        details: { reason: "not_checkable" },
+      });
+    }
+    if (current === checked) return;
+
+    // HTMLElement.click() fires the full click sequence even for a visually
+    // hidden input behind a styled label, which a pointer click cannot reach.
+    await this.callOn(objectId, `function () { this.click(); }`, []);
+    await this.page.waitForTimeout(0);
+
+    const after = await this.callOn<boolean | null>(
+      objectId,
+      `function () {
+        if (this instanceof HTMLInputElement) return this.checked;
+        return this.getAttribute("aria-checked") === "true";
+      }`,
+      [],
+    );
+    if (after !== checked) {
+      throw new EngineError(
+        "not_interactive",
+        `the checkbox stayed ${checked ? "unchecked" : "checked"} after a click; the app did not accept the change`,
+        { details: { reason: "state_unchanged" } },
+      );
+    }
   }
+}
+
+/** The thrown error's own message, not CDP's generic "Uncaught". */
+function exceptionMessage(details: NonNullable<CallResult["exceptionDetails"]>): string {
+  const description = details.exception?.description;
+  if (description !== undefined && description.length > 0) {
+    const first = description.split("\n")[0] ?? description;
+    return first.replace(/^(Error|TypeError|RangeError): /, "");
+  }
+  return details.text ?? "callFunctionOn failed";
 }
 
 function parseJsonBody(text: string): unknown {

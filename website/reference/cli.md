@@ -61,22 +61,24 @@ Map flags: `--site`, `--maps`, `--url`, `--base-url`, `--traces-dir`, `--params`
 
 ## QA commands
 
+`portolan qa <command> --help` prints that command's flags, and for `run` the `--json` output shape.
+
 | Command | What it does |
 |---|---|
 | `portolan qa init` | Write `.portolan/` config, dirs, and skill; print the MCP snippet, and write or merge `.mcp.json` only with `--mcp`. |
 | `portolan qa list` | List cases and their status. |
 | `portolan qa plan` | Choose cases affected by the git diff. |
-| `portolan qa run` | Run cases (deterministic; no model). |
+| `portolan qa run` | Run cases (deterministic; no model). Needs a selector: `--case`, `--tag`, `--suite`, `--changed` or `--all`. `--timeout MS` shortens waits while writing; `--trust-committed` trusts the verification committed in case files (CI). Matched cases that did not run are listed. |
 | `portolan qa result <run_id>` | Read a run's typed results. |
 | `portolan qa case read <id>` | Read one case spec. |
 | `portolan qa case write <file>` | Validate and write one case (always draft). |
 | `portolan qa generate` | Turn a spec or a recorded trace into a draft case. |
 | `portolan qa repair <case_id>` | Recover a broken locator from a failed run. |
 | `portolan qa verify` | Replay cases and promote verified ones. |
-| `portolan qa coverage` | List routes covered by cases. |
+| `portolan qa coverage` | List routes and map ops, with the cases that cover each. |
 | `portolan qa report <run_id>` | Render a run as json, md, or junit. |
-| `portolan qa sync` | Reconcile case files with the local database. |
-| `portolan qa doctor` | Check config, database, and the browser. |
+| `portolan qa sync` | Reconcile case files with the local database; orphaned cases come back when their file does. `--prune` removes orphaned cases. |
+| `portolan qa doctor` | Check config, database, base URL and the browser. Warnings exit 0; `--strict` makes them exit 3. |
 | `portolan qa mcp` | Serve the QA MCP server over stdio. |
 | `portolan qa api init --spec FILE\|URL` | Point the project at an OpenAPI 3.0/3.1 spec and install the API skill. |
 | `portolan qa api plan` | Show the API suite it would generate, and what it cannot cover. |

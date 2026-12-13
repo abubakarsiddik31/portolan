@@ -65,6 +65,45 @@ password never lands in a case file.
 Fixtures resolve at run time from `.portolan/qa/fixtures.json`; secrets are
 env references. Evidence is redacted before it is written.
 
+Matching that trips people up first:
+
+- `name` is the whole accessible name. A list row's link is often named by the
+  whole row, so use `"name_contains": "Cap theorem"` (any case) instead.
+- Page text is compared as rendered, case and line breaks included. CSS that
+  upper-cases a label, or a count split across two elements, breaks a plain
+  `contains`; add `"normalize": "text"` to the `await text` step or the
+  `text` check. A failing check says when this would have matched.
+- A `url` pattern is checked against the path unless it contains `\?` or `#`;
+  use `{ "url": { "query": { "cat": "entities" } } }` for a query value.
+- `{ "do": "press", "key": "Enter" }` with no target presses the key on the
+  focused element: the field the last `fill` typed into.
+- `select` matches an option's `value`, then its visible label.
+
+A mobile layout: set `"viewport": { "width": 390, "height": 844, "is_mobile":
+true }` on the case (or `qa.viewport` for every case), and add
+`{ "do": "screenshot", "name": "home-mobile" }` where you want a picture. It
+is saved as `home-mobile.png` in the run's evidence folder and listed in the
+result's `screenshots`.
+
+Shared server state: a suite file can reset it around every case it runs.
+
+```json
+{
+  "schema": 1,
+  "name": "inbox",
+  "title": "Inbox",
+  "include": { "globs": ["inbox/*"] },
+  "before_each": [{ "request": { "method": "POST", "path": "/test/reset" } }]
+}
+```
+
+`after_each` runs after each case, pass or fail. A browser case may also start
+with request steps in its `setup`.
+
+While writing a case, `portolan qa run --case ID --allow-unverified --timeout
+2000` fails a wrong expectation in two seconds instead of fifteen, and
+`qa.quietMs: 200` shortens the wait after each step on a fast local app.
+
 ## Test a backend
 
 Any backend, in any language, with no browser. Give Portolan the OpenAPI spec
@@ -216,6 +255,27 @@ base64 form, and values shorter than four characters are not scrubbed.
   `verified`, and the record lives in the database, not the JSON.
 - Editing a verified case demotes it to draft. That is correct.
 - `qa_run` refuses unverified cases unless told otherwise.
+- A case whose file disappears (a branch switch) is `orphaned` and comes back
+  when the file does. `qa run` lists every matched case it did not run.
+
+## Run in CI
+
+A fresh clone has no `.portolan/state/`, so it has no record of which cases
+were verified. `qa verify` also writes that record into each case file
+(`verifiedSha`), and a reviewed pull request is what makes it trustworthy:
+
+```bash
+npm ci
+npm run serve:fixture &          # serve the app on qa.baseUrl
+npx portolan qa sync
+npx portolan qa run --all --trust-committed --reporter junit --out qa.xml
+```
+
+`--trust-committed` runs a case only if its file's `verifiedSha` matches its
+content, so a case edited after verification is reported as unverified, not
+run. Use `--allow-unverified` instead to run every case, drafts included.
+Upload `.portolan/state/qa/runs/` as an artifact to keep the evidence of a
+failed run.
 
 ## Tools
 

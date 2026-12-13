@@ -160,9 +160,12 @@ ${CONFIG_FLAG}
 
 Rules for what must not be mapped or run unattended live in the same file:
   "rules": [{ "category": "cost", "request": "POST */ask/stream*", "reason": "LLM call" },
-            { "category": "destructive", "label": "\\bdelete\\b" }]
+            { "category": "destructive", "label": "\\b(archive|unpublish)\\b" },
+            { "category": "disabled_by_design", "label": "^(Prev|Send)$" }]
 A rule matches a control's label, or a request its run fired. cost and
-destructive rules keep an op out of verification unless --allow-cost is passed.`,
+destructive rules keep an op out of verification unless --allow-cost is passed.
+Delete, remove, discard, clear, reset, purge, erase and wipe are built in.
+disabled_by_design excludes a control only while it is disabled.`,
 
   verify: `portolan verify --map <file> --params <file> [options]
 

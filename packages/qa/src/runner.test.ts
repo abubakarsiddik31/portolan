@@ -150,6 +150,36 @@ describe("runCases", () => {
     expect(outcome.results[0]?.next).toEqual(["qa verify auth/login"]);
   });
 
+  it("sends an untargeted press to the focused element (#214)", async () => {
+    const fake = new FakeSubstrate();
+    const pressed: string[] = [];
+    const acted: string[] = [];
+    const original = fake.act.bind(fake);
+    const withKeys = Object.assign(fake, {
+      pressKey: (key: string) => {
+        pressed.push(key);
+        return original({ ref: "", do: "press" });
+      },
+    });
+    fake.act = (request) => {
+      acted.push(request.do);
+      return original(request);
+    };
+
+    const outcome = await run(
+      caseSpec({
+        steps: [{ goto: "/sign-in" }, { do: "press", key: "Enter" }],
+        expect: [],
+      }),
+      withKeys,
+    );
+
+    expect(outcome.results[0]?.status).toBe("pass");
+    expect(pressed).toEqual(["Enter"]);
+    // No target was resolved: the old default was the first textbox.
+    expect(acted).toEqual([]);
+  });
+
   it("re-resolves and retries once after a stale ref", async () => {
     const fake = new FakeSubstrate();
     fake.staleOnce = true;

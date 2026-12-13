@@ -551,3 +551,191 @@ describe("state marks", () => {
     expect(result.tasks[0]?.message).toContain("looks like an error page");
   });
 });
+
+describe("record routes", () => {
+  type Page = { heading: string; links?: string[]; buttons?: string[]; disabled?: string[] };
+  const build = (path: string, spec: Page): Snapshot => {
+    const links = spec.links ?? [];
+    const buttons = spec.buttons ?? [];
+    return page(`http://app.test${path}`, [
+      node({
+        nodeId: "root",
+        role: "RootWebArea",
+        name: spec.heading,
+        childIds: ["h", ...links.map((href) => `l${href}`), ...buttons.map((name) => `b${name}`)],
+      }),
+      node({ nodeId: "h", role: "heading", name: spec.heading, properties: { level: 1 } }),
+      ...links.map((href) =>
+        node({ nodeId: `l${href}`, role: "link", name: `Go ${href}`, attributes: { href } }),
+      ),
+      ...buttons.map((name) =>
+        node({
+          nodeId: `b${name}`,
+          role: "button",
+          name,
+          ...(spec.disabled?.includes(name) === true ? { properties: { disabled: true } } : {}),
+        }),
+      ),
+    ]);
+  };
+  const crawl = (pages: Record<string, Page>, maxPages = 20) =>
+    discoverDom({
+      site: "wiki",
+      url: "http://app.test/",
+      maxPages,
+      substrate: {
+        goto: async (url: string) => {
+          const path = new URL(url).pathname;
+          const spec = pages[path] ?? { heading: "Missing" };
+          return { snapshot: build(path, spec), refs: undefined };
+        },
+      } as unknown as Substrate,
+    });
+
+  const slugs = ["concepts-cap-theorem", "inbox-read-the-calvin-paper", "notes-raft-log"];
+
+  it("folds three record pages into one /page/:slug state and one open_page op", async () => {
+    const result = await crawl({
+      "/": { heading: "Wiki", links: [...slugs.map((s) => `/page/${s}`), "/settings", "/about"] },
+      ...Object.fromEntries(
+        slugs.map((s) => [`/page/${s}`, { heading: s, buttons: ["Edit"] } satisfies Page]),
+      ),
+      "/settings": { heading: "Settings" },
+      "/about": { heading: "About" },
+    });
+
+    const ids = result.states.map((state) => state.id).sort();
+    expect(ids).toEqual(["about", "home", "page", "settings"]);
+    expect(result.states.find((state) => state.id === "page")?.url).toBe("/page/:slug");
+    // Three records with three headings: none of them proves the page.
+    expect(result.states.find((state) => state.id === "page")?.marks).toEqual([]);
+
+    const names = result.proposals.map((proposal) => proposal.op.name);
+    expect(names.filter((name) => name.startsWith("open_page"))).toEqual(["open_page"]);
+    expect(names).toEqual(expect.arrayContaining(["open_settings", "open_about"]));
+
+    const open = result.proposals.find((proposal) => proposal.op.name === "open_page");
+    expect(open?.op).toMatchObject({
+      effect: "read",
+      from: ["home"],
+      to: ["page"],
+      params: { required: ["slug"], properties: { slug: { type: "string" } } },
+      impls: [{ tier: "url", route: "/page/{slug}" }],
+    });
+    expect(open?.op.context?.control).toBeUndefined();
+    expect(open?.sample_params).toEqual(slugs.map((slug) => ({ slug })));
+    expect(result.collapsed).toEqual([
+      {
+        state: "page",
+        pattern: "/page/:slug",
+        param: "slug",
+        instances: slugs.map((s) => `page_${s.replace(/-/g, "_")}`),
+        op: "open_page",
+      },
+    ]);
+
+    // One Edit button on the record page, not one per record.
+    expect(
+      result.surface.filter((action) => action.kind === "button" && action.name === "Edit"),
+    ).toEqual([expect.objectContaining({ page: "page" })]);
+    expect(result.surface.filter((action) => action.target === "page")).toHaveLength(1);
+    expect(result.pages.sort()).toEqual(["about", "home", "page", "settings"]);
+  });
+
+  it("keeps two record pages apart: below the threshold they may be hand-made", async () => {
+    const result = await crawl({
+      "/": { heading: "Wiki", links: slugs.slice(0, 2).map((s) => `/page/${s}`) },
+      ...Object.fromEntries(slugs.map((s) => [`/page/${s}`, { heading: s } satisfies Page])),
+    });
+    expect(result.states.some((state) => state.url === "/page/:slug")).toBe(false);
+    expect(result.collapsed).toBeUndefined();
+  });
+
+  it("keeps single-word sections and top-level pages as their own states", async () => {
+    const result = await crawl({
+      "/": {
+        heading: "Home",
+        links: [
+          "/settings/profile",
+          "/settings/billing",
+          "/settings/team",
+          "/about-us",
+          "/terms-of-use",
+          "/privacy-policy",
+        ],
+      },
+    });
+    const urls = result.states.map((state) => state.url).sort();
+    expect(urls).toEqual([
+      "/",
+      "/about-us",
+      "/privacy-policy",
+      "/settings/billing",
+      "/settings/profile",
+      "/settings/team",
+      "/terms-of-use",
+    ]);
+  });
+
+  it("folds record pages under a parametrised parent, naming the new parameter apart", async () => {
+    const result = await crawl({
+      "/": { heading: "Home", links: slugs.map((s) => `/orgs/42/docs/${s}`) },
+    });
+    const state = result.states.find((candidate) => candidate.url?.endsWith(":slug"));
+    expect(state?.url).toBe("/orgs/:id/docs/:slug");
+    const open = result.proposals.find((proposal) => proposal.op.to.includes(state?.id ?? ""));
+    expect(open?.op.impls[0]).toMatchObject({ route: "/orgs/{id}/docs/{slug}" });
+    expect(open?.op.params.required).toEqual(["id", "slug"]);
+    expect(open?.sample_params?.[0]).toEqual({ id: "42", slug: slugs[0] });
+  });
+
+  it("keeps the marks every visited record shares", async () => {
+    const pages: Record<string, Page> = {
+      "/": { heading: "Wiki", links: slugs.map((s) => `/page/${s}`) },
+    };
+    for (const s of slugs) pages[`/page/${s}`] = { heading: "Wiki page" };
+    const result = await crawl(pages);
+    expect(result.states.find((state) => state.id === "page")?.marks).toEqual([
+      { role: "heading", name: "Wiki page" },
+    ]);
+  });
+});
+
+describe("record routes on a map update", () => {
+  it("proposes the parametrised op even when the older map reserved each record", async () => {
+    const slugs = ["concepts-cap-theorem", "inbox-read-the-calvin-paper", "notes-raft-log"];
+    const result = await discoverDom({
+      site: "wiki",
+      url: "http://app.test/",
+      reserved: {
+        names: slugs.map((s) => `open_page_${s.replace(/-/g, "_")}`),
+        linkTargets: slugs.map((s) => `page_${s.replace(/-/g, "_")}`),
+      },
+      substrate: {
+        goto: async (url: string) => {
+          const path = new URL(url).pathname;
+          const links = path === "/" ? slugs.map((s) => `/page/${s}`) : [];
+          return {
+            snapshot: page(`http://app.test${path}`, [
+              node({
+                nodeId: "root",
+                role: "RootWebArea",
+                name: path,
+                childIds: links.map((href) => `l${href}`),
+              }),
+              ...links.map((href) =>
+                node({ nodeId: `l${href}`, role: "link", name: href, attributes: { href } }),
+              ),
+            ]),
+            refs: undefined,
+          };
+        },
+      } as unknown as Substrate,
+    });
+
+    const open = result.proposals.find((proposal) => proposal.op.name === "open_page");
+    expect(open?.op.impls[0]).toMatchObject({ route: "/page/{slug}" });
+    expect(open?.sample_params).toHaveLength(3);
+    expect(result.collapsed?.[0]?.op).toBe("open_page");
+  });
+});

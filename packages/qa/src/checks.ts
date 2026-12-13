@@ -1,7 +1,8 @@
 import type { SiteMap } from "@abubakarsiddiik/protocol";
 import { checkPost, matchingNodes } from "@abubakarsiddiik/runtime";
+import type { SemanticNode } from "@abubakarsiddiik/substrate";
 
-import type { QaCheck } from "./spec.js";
+import type { QaCheck, QaLocator } from "./spec.js";
 import type { QaSubstrate, QaView } from "./types.js";
 
 export type CheckOutcome =
@@ -20,25 +21,32 @@ export async function evaluateCheck(input: {
 
   if ("text" in check) {
     const page = await substrate.read();
-    const ok = page.text.includes(check.text.contains);
-    return ok
-      ? { ok: true }
-      : {
-          ok: false,
-          message: `page text did not contain "${check.text.contains}"`,
-          expected: check.text.contains,
-        };
+    const normalized = check.text.normalize === "text";
+    const ok = normalized
+      ? normalizeText(page.text).includes(normalizeText(check.text.contains))
+      : page.text.includes(check.text.contains);
+    if (ok) return { ok: true };
+    // Say when only case or line breaks stood in the way, so the author knows the fix.
+    const hint =
+      !normalized && normalizeText(page.text).includes(normalizeText(check.text.contains))
+        ? '; it does match ignoring case and whitespace: add "normalize": "text"'
+        : "";
+    return {
+      ok: false,
+      message: `page text did not contain "${check.text.contains}"${hint}`,
+      expected: check.text.contains,
+    };
   }
 
   if ("visible" in check) {
-    const nodes = matchingNodes(view.snapshot.nodes, check.visible);
+    const nodes = findNodes(view.snapshot.nodes, check.visible);
     return nodes.length > 0
       ? { ok: true }
       : { ok: false, message: "expected a locator to be visible", expected: check.visible };
   }
 
   if ("absent" in check) {
-    const nodes = matchingNodes(view.snapshot.nodes, check.absent);
+    const nodes = findNodes(view.snapshot.nodes, check.absent);
     if (nodes.length === 0) return { ok: true };
 
     const node = nodes[0];
@@ -57,7 +65,7 @@ export async function evaluateCheck(input: {
   }
 
   if ("value" in check) {
-    const node = matchingNodes(view.snapshot.nodes, check.value.target)[0];
+    const node = findNodes(view.snapshot.nodes, check.value.target)[0];
     if (node === undefined) {
       return {
         ok: false,
@@ -105,6 +113,27 @@ export async function evaluateCheck(input: {
   return { ok: false, message: "unknown check" };
 }
 
+/** Lower case, with every run of whitespace (line breaks too) as one space. */
+export function normalizeText(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Resolve a QA locator. It is a map locator plus `name_contains`, a
+ * case-insensitive part of the accessible name, applied before `ordinal`.
+ */
+export function findNodes(nodes: SemanticNode[], locator: QaLocator): SemanticNode[] {
+  if (locator.name_contains === undefined) return matchingNodes(nodes, locator);
+  const { ordinal, name_contains: part, ...rest } = locator;
+  const wanted = normalizeText(part);
+  const matches = matchingNodes(nodes, rest).filter((node) =>
+    normalizeText(node.name).includes(wanted),
+  );
+  if (ordinal === undefined) return matches;
+  const selected = matches[ordinal];
+  return selected === undefined ? [] : [selected];
+}
+
 /** A pattern that names a query or a fragment is matched against the whole URL, not the path. */
 export function matchesWholeUrl(pattern: string): boolean {
   return pattern.includes("\\?") || pattern.includes("#");
@@ -131,14 +160,19 @@ export function matchUrl(spec: UrlSpec, url: string): CheckOutcome {
       matchesWholeUrl(spec) && parsed !== undefined
         ? `${path}${parsed.search}${parsed.hash}`
         : path;
-    return new RegExp(spec).test(target)
-      ? { ok: true }
-      : {
-          ok: false,
-          message: `url "${target}" did not match ${spec}`,
-          expected: spec,
-          actual: target,
-        };
+    if (new RegExp(spec).test(target)) return { ok: true };
+    // A path-only check that would pass on the full URL: say the query was left out.
+    const full = parsed === undefined ? target : `${path}${parsed.search}${parsed.hash}`;
+    const hint =
+      full !== target && new RegExp(spec).test(full)
+        ? `; the pattern matches the full URL "${full}", but a pattern without \\? or # is checked against the path only (use { "query": {...} } or put \\? in the pattern)`
+        : "";
+    return {
+      ok: false,
+      message: `url "${target}" did not match ${spec}${hint}`,
+      expected: spec,
+      actual: target,
+    };
   }
 
   if (spec.pathname !== undefined && !new RegExp(spec.pathname).test(path)) {

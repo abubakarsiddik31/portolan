@@ -119,6 +119,33 @@ describe("mapStatus", () => {
     expect(text).toContain("2 x locator did not resolve");
   });
 
+  it("names --verify-writes when a failure is a write held for it", async () => {
+    const p = project();
+    appendBuild(p.state, {
+      at: "2026-11-17T01:00:00.000Z",
+      site: "app",
+      duration_ms: 4000,
+      args: {},
+      verified: [],
+      failed: {
+        "sources.form.clip":
+          "sources.form.clip is a write; verify it explicitly with --verify-writes",
+        "sources.form.ingest":
+          "sources.form.ingest is a write; verify it explicitly with --verify-writes",
+      },
+    });
+
+    const status = await mapStatus({
+      site: "app",
+      mapsDir: p.maps,
+      tracesDir: p.traces,
+      journalDir: p.state,
+    });
+    expect(status.next.join("\n")).toContain(
+      "look at the 1 failure reason(s) in the last build, then rerun with --verify --verify-writes",
+    );
+  });
+
   it("points at the first build when nothing exists yet", async () => {
     const dir = tempDir();
     const status = await mapStatus({

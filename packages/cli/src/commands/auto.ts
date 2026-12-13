@@ -5,8 +5,10 @@ import {
   type CapabilityCoverage,
   type CapabilityLedger,
   coverageOf,
+  DISABLED_BY_DESIGN,
   formatCoverage,
   readCapabilities,
+  unavailableOf,
 } from "@abubakarsiddiik/sources";
 
 import { readRecipe, recipePath, runAuthRefresh } from "./auth.js";
@@ -63,6 +65,8 @@ export type MapAutoResult = {
   recorded: Record<string, number>;
   /** Controls whose click sends a write, excluded until opted in. */
   writes: ExcludedWrite[];
+  /** Controls disabled in the data the crawl saw, so not counted in the percentage. */
+  unavailable?: Array<{ id: string; name: string; page: string }>;
   coverage: CapabilityCoverage;
   verified: number;
   /** The version published, when one was. */
@@ -201,12 +205,18 @@ async function steps(
       name: item.trigger.name,
       ...(sent.has(item.id) ? { detail: sent.get(item.id) as string } : {}),
     }));
+  const unavailable = unavailableOf(ledger).map((item) => ({
+    id: item.id,
+    name: item.trigger.name,
+    page: item.page,
+  }));
   const complete = coverage.missing === 0 && coverage.stale === 0;
   return {
     session,
     discovered: { ops: discovery.draft.proposals.length, coverage: discovery.coverage },
     recorded,
     writes,
+    ...(unavailable.length > 0 ? { unavailable } : {}),
     coverage,
     verified: final?.verified.length ?? 0,
     ...(final?.published !== undefined ? { published: final.published.version } : {}),
@@ -247,6 +257,19 @@ export function formatMapAuto(site: string, result: MapAutoResult): string[] {
       lines.push(
         `  ${write.id}  "${write.name}"${write.detail !== undefined ? `  ${write.detail}` : ""}`,
       );
+    }
+  }
+  const unavailable = result.unavailable ?? [];
+  if (unavailable.length > 0) {
+    lines.push(
+      "",
+      `${unavailable.length} control${unavailable.length === 1 ? " is" : "s are"} unavailable (disabled in the data the crawl saw) and not counted; seed data to test them, or mark the ones disabled on purpose with a "${DISABLED_BY_DESIGN}" rule in policies/${site}.json:`,
+    );
+    for (const item of unavailable.slice(0, 10)) {
+      lines.push(`  ${item.id}  "${item.name}" on ${item.page}`);
+    }
+    if (unavailable.length > 10) {
+      lines.push(`  ... and ${unavailable.length - 10} more: portolan map coverage --site ${site}`);
     }
   }
   lines.push("", `next: ${result.next}`);

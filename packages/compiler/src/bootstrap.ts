@@ -1,4 +1,4 @@
-import type { SiteMap } from "@abubakarsiddiik/protocol";
+import { type SiteMap, stableLabel } from "@abubakarsiddiik/protocol";
 import type { Trace } from "@abubakarsiddiik/runtime";
 import type { SubstrateView } from "@abubakarsiddiik/substrate";
 
@@ -183,8 +183,12 @@ function pathLabel(url: string | undefined): string {
   }
 }
 
-function opName(label: string): string {
-  const normalized = label
+/**
+ * An op name from a control label, with the data taken out first: `All 122`
+ * is `all`, not `all_122`, so the name survives the count changing.
+ */
+export function opName(label: string): string {
+  const normalized = stableLabel(label)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");

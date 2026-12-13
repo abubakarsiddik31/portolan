@@ -1,4 +1,12 @@
-import type { Extractor, Impl, OpDef, PostCheck, SiteMap } from "@abubakarsiddiik/protocol";
+import {
+  type Extractor,
+  type Impl,
+  isDestructiveLabel,
+  type OpDef,
+  type Effect as OpEffect,
+  type PostCheck,
+  type SiteMap,
+} from "@abubakarsiddiik/protocol";
 import type { Trace } from "@abubakarsiddiik/runtime";
 import type { Effect, NetworkEffect, SubstrateView } from "@abubakarsiddiik/substrate";
 
@@ -77,6 +85,15 @@ export async function compileCandidates(options: CompileOptions): Promise<Compil
         write !== undefined &&
         options.skipWritesWithoutOutcomeCheck === true &&
         options.outcomeChecks?.[name] === undefined;
+      // A click on "Discard" may only reveal a confirm button, so the run sent
+      // nothing; the control still removes data. Its label decides the effect,
+      // and it is never lifted to a read-only url op.
+      const destructive = segment.segment.actions.some(
+        (action) =>
+          action.do === "click" &&
+          action.locator?.name !== undefined &&
+          isDestructiveLabel(action.locator.name),
+      );
 
       let tier: "url" | "http" | "ui";
       let returns: InferredReturns;
@@ -109,7 +126,9 @@ export async function compileCandidates(options: CompileOptions): Promise<Compil
             : await captureReturns(options.capture, segment.segment.url);
 
         const urlLift =
-          segment.segment.url === undefined || uiWrite ? undefined : liftUrl({ segment, returns });
+          segment.segment.url === undefined || uiWrite || destructive
+            ? undefined
+            : liftUrl({ segment, returns });
 
         if (urlLift !== undefined) {
           tier = "url";
@@ -132,6 +151,12 @@ export async function compileCandidates(options: CompileOptions): Promise<Compil
       const context =
         oracle?.context ?? runContext({ trace: input.trace, actions: segment.segment.actions });
 
+      const recorded: OpEffect = tier === "http" || uiWrite ? "write" : "read";
+      // Clicks only, the strongest effect fits: an irreversible op needs
+      // confirm and the ui tier (see the map loader). An http op stays a write.
+      const effect: OpEffect =
+        oracle?.effect ?? (destructive ? (tier === "ui" ? "irreversible" : "write") : recorded);
+
       const op: OpDef = {
         name,
         version: oracle?.version ?? 1,
@@ -142,7 +167,8 @@ export async function compileCandidates(options: CompileOptions): Promise<Compil
         from: oracle?.from ?? [segment.segment.from ?? "unknown"],
         to: oracle?.to ?? [segment.segment.to ?? "unknown"],
         post: tier === "http" ? [] : (oracle?.post ?? inferred),
-        effect: oracle?.effect ?? (tier === "http" || uiWrite ? "write" : "read"),
+        effect,
+        ...(effect === "irreversible" ? { confirm: true } : {}),
         status: "verified",
         ...(options.outcomeChecks?.[name] !== undefined
           ? { outcome_check: options.outcomeChecks[name] }

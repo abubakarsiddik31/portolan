@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { nameFitsTemplate, templateRegex } from "@abubakarsiddiik/protocol";
+import { DESTRUCTIVE_LABEL, nameFitsTemplate, templateRegex } from "@abubakarsiddiik/protocol";
 import { type PolicyRule, ruleMatchesLabel, ruleReason } from "@abubakarsiddiik/substrate";
 import type { DomDiscovery } from "./dom.js";
 import { slug } from "./draft.js";
@@ -29,7 +29,8 @@ export const DEFAULT_RULES: PolicyRule[] = [
   },
   {
     category: "destructive",
-    label: "\\b(delete|remove|destroy|revoke)\\b|^\\[icon: .*\\b(trash|bin|eraser)\\b",
+    // delete, remove, destroy, revoke, discard, clear, reset, purge, erase, wipe
+    label: `${DESTRUCTIVE_LABEL}|^\\[icon: .*\\b(trash|bin|eraser)\\b`,
     reason: "removes data",
   },
   {
@@ -50,6 +51,14 @@ export const DEFAULT_RULES: PolicyRule[] = [
   { category: "layout", label: "^\\d+$", reason: "a page or row number" },
   { category: "layout", label: "^(USD|BDT|EUR|GBP|CAD|AUD)$", reason: "a currency label" },
 ];
+
+/**
+ * The policy rule category for a control that is disabled on purpose (`Prev`
+ * on the first page, `Send` before anything is typed). Such a rule applies only
+ * while the control is disabled: it is then `excluded` with this category, not
+ * `unavailable`, and an enabled control of the same name stays actionable.
+ */
+export const DISABLED_BY_DESIGN = "disabled_by_design";
 
 export type BuildCapabilitiesInput = {
   site: string;
@@ -82,11 +91,13 @@ export type BuildCapabilitiesInput = {
  * its trigger is `missing` and the verification failure is the reason.
  */
 export function buildCapabilities(input: BuildCapabilitiesInput): CapabilityLedger {
-  const exclude: PolicyRule[] = [
+  const rules: PolicyRule[] = [
     ...DEFAULT_RULES,
     ...(input.rules ?? []),
     ...(input.exclude ?? []).map((label) => ({ category: "manual", label })),
   ];
+  const exclude = rules.filter((rule) => rule.category !== DISABLED_BY_DESIGN);
+  const byDesign = rules.filter((rule) => rule.category === DISABLED_BY_DESIGN);
   const previous = new Map((input.previous?.capabilities ?? []).map((item) => [item.id, item]));
   const next = new Map<string, Capability>();
   const unverified = input.unverified ?? new Map<string, string>();
@@ -155,8 +166,15 @@ export function buildCapabilities(input: BuildCapabilitiesInput): CapabilityLedg
         reason = `${ruleReason(excludedBy)}; record it manually if it is safe`;
         category = excludedBy.category;
       } else if (action.disabled === true) {
-        status = "unavailable";
-        precondition = `disabled on ${action.page} in this data`;
+        const intended = byDesign.find((rule) => ruleMatchesLabel(rule, action.name));
+        if (intended !== undefined) {
+          status = "excluded";
+          reason = `disabled by design${intended.reason !== undefined ? `: ${intended.reason}` : ""}`;
+          category = DISABLED_BY_DESIGN;
+        } else {
+          status = "unavailable";
+          precondition = `disabled on ${action.page} in this data`;
+        }
       } else if (previousItem?.status === "excluded" && previousItem.category === "write") {
         // record --gaps saw it send a write; that stands until it is opted in.
         status = "excluded";
@@ -282,7 +300,19 @@ export function formatCoverage(coverage: CapabilityCoverage): string {
           : `${Math.round(coverage.ratio * 100)}% of actionable`;
   const unavailable = coverage.unavailable > 0 ? `, ${coverage.unavailable} unavailable` : "";
   const removed = coverage.removed > 0 ? `, ${coverage.removed} removed` : "";
-  return `${coverage.mapped} mapped, ${coverage.missing} missing, ${coverage.excluded} excluded, ${coverage.stale} stale${removed}${unavailable} (${percent})`;
+  // The ratio is mapped / (mapped + missing); say what it leaves out, so 100%
+  // is not read as "everything".
+  const left = [
+    coverage.excluded > 0 ? `${coverage.excluded} excluded` : "",
+    coverage.unavailable > 0 ? `${coverage.unavailable} unavailable` : "",
+    coverage.stale > 0 ? `${coverage.stale} stale` : "",
+    coverage.removed > 0 ? `${coverage.removed} removed` : "",
+  ].filter((part) => part.length > 0);
+  const scope =
+    percent.endsWith("% of actionable") && left.length > 0
+      ? `${percent}; ${left.join(", ")} not counted`
+      : percent;
+  return `${coverage.mapped} mapped, ${coverage.missing} missing, ${coverage.excluded} excluded, ${coverage.stale} stale${removed}${unavailable} (${scope})`;
 }
 
 export function writeCapabilities(dir: string, ledger: CapabilityLedger): string {

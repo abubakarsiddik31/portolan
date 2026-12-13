@@ -7,6 +7,7 @@ import {
   buildCapabilities,
   coverageOf,
   DEFAULT_RULES,
+  DISABLED_BY_DESIGN,
   formatCoverage,
   gapsOf,
 } from "./capabilities.js";
@@ -619,5 +620,104 @@ describe("formatCoverage", () => {
     expect(formatCoverage({ ...counts, total: 4, mapped: 3, missing: 1, ratio: 0.75 })).toContain(
       "75% of actionable",
     );
+  });
+});
+
+describe("formatCoverage names what the percentage leaves out", () => {
+  const counts = {
+    total: 0,
+    mapped: 0,
+    missing: 0,
+    excluded: 0,
+    stale: 0,
+    unavailable: 0,
+    removed: 0,
+  };
+
+  it("lists excluded, unavailable and stale next to the percentage", () => {
+    const line = formatCoverage({
+      ...counts,
+      total: 49,
+      mapped: 21,
+      excluded: 17,
+      unavailable: 9,
+      stale: 2,
+      ratio: 1,
+    });
+    expect(line).toContain("(100% of actionable; 17 excluded, 9 unavailable, 2 stale not counted)");
+  });
+
+  it("says nothing extra when nothing is left out", () => {
+    expect(formatCoverage({ ...counts, total: 2, mapped: 2, ratio: 1 })).toMatch(
+      /\(100% of actionable\)$/,
+    );
+  });
+});
+
+describe("destructive label rules", () => {
+  const destructive = DEFAULT_RULES.find((rule) => rule.category === "destructive");
+
+  it("covers discard, clear, reset, purge, erase and wipe", () => {
+    if (destructive === undefined) throw new Error("no destructive rule");
+    for (const label of ["DISCARD", "Clear history", "Reset", "Purge", "Erase", "Wipe all"]) {
+      expect(ruleMatchesLabel(destructive, label)).toBe(true);
+    }
+    expect(ruleMatchesLabel(destructive, "Save")).toBe(false);
+  });
+});
+
+describe("disabled_by_design rules", () => {
+  const ledger = (actions: SurfaceAction[]) =>
+    buildCapabilities({
+      site: "app",
+      discovery: { ...discovery(), surface: actions },
+      proposals: [],
+      rules: [
+        { category: DISABLED_BY_DESIGN, label: "^(Prev|Send)$", reason: "needs input or a page" },
+      ],
+      now: "2026-12-13T00:00:00.000Z",
+    });
+
+  it("excludes a matching control while it is disabled, instead of calling it unavailable", () => {
+    const result = ledger([
+      { page: "list", kind: "button", name: "Prev", disabled: true },
+      { page: "chat", kind: "button", name: "Send", disabled: true },
+      { page: "list", kind: "button", name: "Export", disabled: true },
+    ]);
+    const byName = new Map(result.capabilities.map((item) => [item.trigger.name, item]));
+
+    expect(byName.get("Prev")).toMatchObject({
+      status: "excluded",
+      category: DISABLED_BY_DESIGN,
+      reason: "disabled by design: needs input or a page",
+    });
+    expect(byName.get("Send")?.status).toBe("excluded");
+    // Not matched by the rule: still unavailable.
+    expect(byName.get("Export")?.status).toBe("unavailable");
+
+    const coverage = coverageOf(result);
+    expect(coverage.unavailable).toBe(1);
+    expect(coverage.excluded).toBe(2);
+  });
+
+  it("leaves the same control actionable when it is enabled", () => {
+    const result = ledger([{ page: "list", kind: "button", name: "Prev" }]);
+    expect(result.capabilities[0]?.status).toBe("missing");
+  });
+});
+
+describe("capability ids", () => {
+  it("are the same for a control whose count changed", () => {
+    const at = (name: string) =>
+      buildCapabilities({
+        site: "app",
+        discovery: {
+          ...discovery(),
+          // Discovery records `All 122` as the template `All {count}`.
+          surface: [{ page: "list", kind: "button", name: "All {count}", sample: name }],
+        },
+        proposals: [],
+      }).capabilities[0]?.id;
+    expect(at("All 122")).toBe(at("All 123"));
   });
 });

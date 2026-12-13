@@ -25,6 +25,15 @@ States are how an op declares where it starts (`from`) and where it ends
 (`to`), and how the runtime refuses a call from the wrong page with
 `precondition_failed`.
 
+A state describes a route, not a record. Discovery turns id-like path segments
+(`/titles/123`) into parameters (`/titles/:id`). It also folds record pages
+whose keys are words: when three or more pages differ only in one path segment
+below a fixed parent, and every differing value is a hyphenated or underscored
+key (`/page/concepts-cap-theorem`), they become one state `/page/:slug` and one
+op `open_page(slug)`, sampled from the records seen. A single-word segment
+(`/settings/billing`) and a top-level page (`/about-us`) stay their own states.
+Op names leave data out the same way: a facet labelled `All 122` is `all`.
+
 ## Op
 
 An op is a typed operation: `search(query)`, `add_to_cart(variant_id, qty)`,
@@ -67,6 +76,20 @@ still recognizable.
 | `read` | Changes nothing. Safe to retry. |
 | `write` | Changes the site. Needs an idempotency key to be retry-safe. |
 | `irreversible` | Cannot be undone. Needs `confirm: true`, and only a `ui` or `webmcp` impl. |
+
+A recorded click on a control whose label is destructive (`Delete`, `Discard`,
+`Clear history`, `Purge`) is at least a `write`, and `irreversible` as a `ui`
+op, even when the click itself sent no request because it only opened a
+confirmation.
+
+## Coverage
+
+`map coverage` counts each control the crawl saw as `mapped`, `missing`,
+`excluded`, `stale`, `unavailable` (disabled in the data the crawl saw), or
+`removed`. The percentage is mapped out of mapped plus missing, and the line
+names what it leaves out: `(100% of actionable; 17 excluded, 9 unavailable not
+counted)`. Mark controls that are disabled on purpose with a
+`disabled_by_design` rule in the site policy (see [Config](./CONFIG.md)).
 
 ## Untrusted data
 

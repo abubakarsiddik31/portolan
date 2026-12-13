@@ -21,8 +21,10 @@ import {
   buildCapabilities,
   type CapabilityCoverage,
   type CapabilityLedger,
+  type CollapsedRoute,
   coverageOf,
   createDraft,
+  DEFAULT_RULES,
   type DomDiscovery,
   type DraftTask,
   discoverDom,
@@ -365,7 +367,9 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
           ? uniqueName(candidate.op.name, used)
           : candidate.op.name;
         used.add(name);
-        const risk = riskOf(candidate, policyRules);
+        // The shipped label rules too: a recorded "Discard" whose first click
+        // only showed a confirm sent nothing, and only its label says what it is.
+        const risk = riskOf(candidate, [...DEFAULT_RULES, ...policyRules]);
         const capability = capabilityByScope.get(candidate.source ?? "");
         const op = name === candidate.op.name ? candidate.op : { ...candidate.op, name };
         // The ledger knows where the control is on the page; the run knows what it did.
@@ -377,6 +381,7 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
         if (risk !== undefined && op.effect === "read") op.effect = "write";
         if (risk?.category === "destructive" && op.impls.every((impl) => impl.tier === "ui")) {
           op.effect = "irreversible";
+          op.confirm = true;
         }
         draft.proposals.push({
           op,
@@ -412,8 +417,19 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
           action.kind === "link" && action.target !== undefined ? [action.target] : [],
         ),
       );
+      const superseded = supersededOps(existing, discovery?.collapsed ?? []);
+      for (const [opener, names] of superseded) {
+        draft.tasks.push({
+          id: `task_${draft.tasks.length + 1}`,
+          kind: "resolve_route",
+          source: "dom",
+          op: opener,
+          message: `${names.join(", ")} open${names.length === 1 ? "s" : ""} one record each; ${opener} replaces ${names.length === 1 ? "it" : "them"} and the per-record states once it verifies`,
+        });
+      }
+      const replaced = new Set([...superseded.values()].flat());
       for (const op of existing.ops) {
-        if (seen.has(op.name)) continue;
+        if (seen.has(op.name) || replaced.has(op.name)) continue;
         if (op.effect === "read" && op.to.some((state) => linked.has(state))) continue;
         draft.tasks.push({
           id: `task_${draft.tasks.length + 1}`,
@@ -797,6 +813,7 @@ async function buildMap(input: MapBuildInput, deps: MapBuildDeps): Promise<MapBu
       if (!nothingNew) {
         const base = existing ?? bootstrapMap(input.site, [origin]);
         base.states = mergeStates(base.states, draft.states);
+        foldRecordStates(base, discovery?.collapsed ?? [], verified);
         const result = await (deps.publish ?? publishMap)({
           dir: join(input.mapsDir, input.site),
           map: base,
@@ -927,6 +944,62 @@ export function crawlNotes(
   const task = tasks[0];
   if (task !== undefined) notes.push(`first task: ${task.message}`);
   return notes;
+}
+
+/**
+ * The per-record open ops of an existing map (`open_page_concepts_cap_theorem`)
+ * that a collapsed route's parametrised op replaces, keyed by that op.
+ */
+export function supersededOps(map: SiteMap, collapsed: CollapsedRoute[]): Map<string, string[]> {
+  const result = new Map<string, string[]>();
+  for (const route of collapsed) {
+    if (route.op === undefined) continue;
+    const names = map.ops
+      .filter(
+        (op) =>
+          op.effect === "read" &&
+          op.impls.every((impl) => impl.tier === "url") &&
+          op.to.length > 0 &&
+          op.to.every((state) => route.instances.includes(state)) &&
+          // An op on the record page that stays there is not an opener.
+          !op.to.every((state) => op.from.includes(state)),
+      )
+      .map((op) => op.name);
+    if (names.length > 0) result.set(route.op, names);
+  }
+  return result;
+}
+
+/**
+ * Once the parametrised op for a collapsed route verified, the map keeps no
+ * per-record state: their open ops go, and any other op on a record page now
+ * starts or ends on the collapsed state.
+ */
+export function foldRecordStates(
+  map: SiteMap,
+  collapsed: CollapsedRoute[],
+  verified: string[],
+): void {
+  const done = collapsed.filter((route) => route.op !== undefined && verified.includes(route.op));
+  if (done.length === 0) return;
+  const rename = new Map<string, string>();
+  for (const route of done) {
+    for (const instance of route.instances) rename.set(instance, route.state);
+  }
+
+  const drop = new Set([...supersededOps(map, done).values()].flat());
+  const to = (id: string): string => rename.get(id) ?? id;
+  map.ops = map.ops
+    .filter((op) => !drop.has(op.name))
+    .map((op) => ({
+      ...op,
+      from: [...new Set(op.from.map(to))],
+      to: [...new Set(op.to.map(to))],
+      post: op.post.map((check) =>
+        check.kind === "state" ? { ...check, state: to(check.state) } : check,
+      ),
+    }));
+  map.states = map.states.filter((state) => !rename.has(state.id));
 }
 
 function mergeStates(existing: StateDef[], discovered: StateDef[]): StateDef[] {

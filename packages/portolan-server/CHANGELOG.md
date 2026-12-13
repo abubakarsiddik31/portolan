@@ -1,5 +1,14 @@
 # @abubakarsiddiik/server
 
+## 0.4.1
+
+### Patch Changes
+
+- Updated dependencies [af6a448]
+  - @abubakarsiddiik/substrate@0.6.0
+  - @abubakarsiddiik/protocol@0.4.0
+  - @abubakarsiddiik/runtime@0.3.1
+
 ## 0.4.0
 
 ### Minor Changes

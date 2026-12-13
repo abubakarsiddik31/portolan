@@ -58,7 +58,7 @@ export type QaCommandDeps = {
 
 type QaDoctorCheck = {
   name: string;
-  status: "ok" | "info" | "warn";
+  status: "ok" | "info" | "warn" | "fail";
   ok: boolean;
   detail: string;
   fix?: string;
@@ -235,6 +235,17 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
         const target = stringFlag(args, "out");
         if (target !== undefined) writeFileSync(target, rendered, "utf8");
         else out(rendered);
+        // A matched case that did not run is never silent (stderr keeps --json clean).
+        if (result.skipped.length > 0) {
+          err(
+            `skipped ${result.skipped.length} matched case(s): ${result.skipped
+              .map((item) => `${item.case_id} (${item.reason})`)
+              .join(", ")}`,
+          );
+          if (result.skipped.some((item) => item.reason === "orphaned")) {
+            err("orphaned cases come back on portolan qa sync once their file exists");
+          }
+        }
 
         return result.summary.fail > 0 || result.summary.error > 0 ? 1 : 0;
       }
@@ -315,11 +326,29 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
 
       case "sync": {
         const report = service.sync();
+        const pruned =
+          booleanFlag(args, "prune") || booleanFlag(args, "prune-history")
+            ? service.prune({ history: booleanFlag(args, "prune-history") })
+            : undefined;
+        if (json) {
+          out(JSON.stringify({ ...report, ...(pruned !== undefined ? { pruned } : {}) }, null, 2));
+          return 0;
+        }
         out(
-          json
-            ? JSON.stringify(report, null, 2)
-            : `cases ${report.cases}, suites ${report.suites}, added ${report.added.length}, changed ${report.changed.length}, orphaned ${report.orphaned.length}`,
+          `cases ${report.cases}, suites ${report.suites}, added ${report.added.length}, changed ${report.changed.length}, restored ${report.restored.length}, orphaned ${report.orphaned.length}`,
         );
+        for (const id of report.orphaned) out(`  orphaned ${id} (its file is gone)`);
+        for (const id of report.restored) out(`  restored ${id}`);
+        if (pruned !== undefined) {
+          out(
+            `pruned ${pruned.length} orphaned case(s)${booleanFlag(args, "prune-history") ? " and their run history" : ""}`,
+          );
+        } else {
+          const orphans = service.list({ status: "orphaned" }).length;
+          if (orphans > 0) {
+            out(`${orphans} orphaned case(s) in the database; remove them with --prune`);
+          }
+        }
         return 0;
       }
 
@@ -376,7 +405,9 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
       case "doctor": {
         const browserPinned =
           loaded.config.chrome !== undefined || process.env.CHROME_PATH !== undefined;
-        const integrity = service.store.integrity();
+        const integrity = service.store.integrity(service.caseFiles());
+        const projectUrl = loaded.projectBaseUrl;
+        const urlMismatch = projectUrl !== undefined && projectUrl !== loaded.config.baseUrl;
         const checks: QaDoctorCheck[] = [
           {
             name: "config",
@@ -399,12 +430,18 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
           { name: "database", status: "ok", ok: true, detail: service.store.location() },
           {
             name: "base_url",
-            status: isUrl(loaded.config.baseUrl) ? "ok" : "warn",
-            ok: isUrl(loaded.config.baseUrl),
-            detail: loaded.config.baseUrl,
-            ...(isUrl(loaded.config.baseUrl)
-              ? {}
-              : { fix: "set qa.baseUrl in .portolan/config.json or QA_BASE_URL" }),
+            status: isUrl(loaded.config.baseUrl) && !urlMismatch ? "ok" : "warn",
+            ok: isUrl(loaded.config.baseUrl) && !urlMismatch,
+            detail: urlMismatch
+              ? `${loaded.config.baseUrl} (the project's baseUrl is ${projectUrl})`
+              : loaded.config.baseUrl,
+            ...(!isUrl(loaded.config.baseUrl)
+              ? { fix: "set qa.baseUrl in .portolan/config.json or QA_BASE_URL" }
+              : urlMismatch
+                ? {
+                    fix: "make qa.baseUrl match the top-level baseUrl, or remove it to inherit",
+                  }
+                : {}),
           },
           {
             name: "browser",
@@ -415,28 +452,40 @@ export async function runQa(argv: string[], deps: QaCommandDeps = {}): Promise<n
               ? {}
               : { fix: "set chrome in config or CHROME_PATH to pin a specific binary" }),
           },
-          {
-            name: "integrity",
-            status: integrity.ok ? "info" : "warn",
-            ok: integrity.ok,
-            detail: integrity.ok
-              ? "sqlite + spec hashes (nothing to do)"
-              : "sqlite or spec hashes differ",
-            ...(integrity.ok ? {} : { fix: "run portolan qa sync, then rerun" }),
-          },
+          integrity.sqlite
+            ? {
+                name: "integrity",
+                status: integrity.ok ? "info" : "warn",
+                ok: integrity.ok,
+                detail: integrity.ok
+                  ? "sqlite + case file hashes (nothing to do)"
+                  : `case files changed since the last sync: ${integrity.specDrift.join(", ")}`,
+                ...(integrity.ok ? {} : { fix: "run portolan qa sync, then rerun" }),
+              }
+            : {
+                name: "integrity",
+                status: "fail",
+                ok: false,
+                detail: "the sqlite database failed its integrity check",
+                fix: `delete ${service.store.location()} and run portolan qa sync (verification history is lost)`,
+              },
         ];
 
         if (json) {
           out(JSON.stringify(checks, null, 2));
         } else {
           for (const check of checks) {
-            const label = check.status === "warn" ? "WARN" : check.status;
+            const label =
+              check.status === "warn" ? "WARN" : check.status === "fail" ? "FAIL" : check.status;
             out(`${label.padEnd(4)} ${check.name}: ${check.detail}`);
             if (check.fix !== undefined && !check.ok) out(`     → ${check.fix}`);
           }
         }
 
-        return checks.every((check) => check.ok) ? 0 : 3;
+        // Warnings are advice and exit 0, so `set -e` wrappers keep going;
+        // a failed check (a broken database) exits 3. --strict fails on warnings too.
+        if (checks.some((check) => check.status === "fail")) return 3;
+        return booleanFlag(args, "strict") && checks.some((check) => !check.ok) ? 3 : 0;
       }
 
       case "mcp": {

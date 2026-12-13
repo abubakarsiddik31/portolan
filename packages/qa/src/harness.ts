@@ -111,10 +111,12 @@ export function qaInit(options: QaInitOptions = {}): QaInitResult {
       : {};
 
   const configuredBaseUrl = typeof existingQa.baseUrl === "string" ? existingQa.baseUrl : undefined;
+  // `portolan init --url` records the app's URL at the top level; QA tests the same app.
+  const projectBaseUrl = typeof config.baseUrl === "string" ? config.baseUrl : undefined;
   const baseUrl =
     force && options.baseUrl !== undefined
       ? options.baseUrl
-      : (configuredBaseUrl ?? options.baseUrl ?? DEFAULT_QA_CONFIG.baseUrl);
+      : (configuredBaseUrl ?? options.baseUrl ?? projectBaseUrl ?? DEFAULT_QA_CONFIG.baseUrl);
 
   config[QA_CONFIG_KEY] = { ...existingQa, baseUrl };
 

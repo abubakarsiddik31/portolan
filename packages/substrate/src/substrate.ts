@@ -529,6 +529,35 @@ export class Substrate {
     return { text: node?.name ?? "" };
   }
 
+  /**
+   * Press a key on whatever has focus, with no target. A key after a fill
+   * belongs to the field the fill used, which is focused; resolving a target
+   * instead could send it to another field, or fail on a page whose only
+   * input is a searchbox.
+   */
+  async pressKey(key: string): Promise<ActResult> {
+    this.intended = undefined;
+    const before = this.last;
+    const beforeRefs = this.current;
+    const result = await this.engine.dispatch({ do: "press", key });
+    const settled = await this.settle(this.waitFor);
+    const delta =
+      before !== undefined && beforeRefs !== undefined
+        ? diff(before, beforeRefs, settled.snapshot, settled.refs)
+        : { navigation: false, entries: [] };
+
+    return {
+      ok: true,
+      doc: settled.snapshot.doc,
+      v: settled.snapshot.v,
+      url: settled.snapshot.url,
+      title: settled.snapshot.title,
+      effects: result.effects,
+      delta,
+      ...(result.download !== undefined ? { download: result.download } : {}),
+    };
+  }
+
   async act(request: ActRequest, options: CallOptions = {}): Promise<ActResult> {
     // An action that ends on sign-in (a sign-out button) is what it did, not a
     // lapsed session to recover from: only a goto signs in again.

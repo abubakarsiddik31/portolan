@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -593,5 +593,88 @@ describe("QaService known failures", () => {
     const [report] = await flipping.verify({ ids: ["auth/flaky-known"] });
     expect(report?.verified).toBe(false);
     expect(report?.known_failure).toBeUndefined();
+  });
+});
+
+function makeProject(): { root: string; cases: string } {
+  const root = mkdtempSync(join(tmpdir(), "portolan-qa-sync-"));
+  return { root, cases: join(root, ".portolan", "qa", "cases") };
+}
+
+function writeCase(dir: string, spec: QaCase, indent = 2): string {
+  const path = join(dir, `${spec.id}.json`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(spec, null, indent)}\n`, "utf8");
+  return path;
+}
+
+describe("QaService.sync", () => {
+  function open(root: string): QaService {
+    const config = mergeQaConfig(root, {
+      baseUrl: "http://app",
+      database: join(root, ".portolan", "state", "qa.db"),
+    });
+    return new QaService(config, { createSubstrate: () => new FakeApp("Login") });
+  }
+
+  it("reports what the sync on open changed instead of zeros (#215)", () => {
+    const { root, cases } = makeProject();
+    writeCase(cases, loginCase());
+    const service = open(root);
+
+    const first = service.sync();
+    expect(first.added).toEqual(["auth/login"]);
+    // Reported once: a second sync with nothing new is empty.
+    expect(service.sync().added).toEqual([]);
+    service.close();
+  });
+
+  it("brings an orphaned case back when its file returns, and prunes on request (#216)", () => {
+    const { root, cases } = makeProject();
+    const path = writeCase(cases, loginCase());
+    const service = open(root);
+    service.sync();
+
+    const text = readFileSync(path, "utf8");
+    rmSync(path);
+    expect(service.sync().orphaned).toEqual(["auth/login"]);
+    expect(service.list({ status: "orphaned" }).map((row) => row.id)).toEqual(["auth/login"]);
+
+    writeFileSync(path, text, "utf8");
+    const back = service.sync();
+    expect(back.restored).toEqual(["auth/login"]);
+    expect(service.list().find((row) => row.id === "auth/login")?.status).toBe("draft");
+
+    rmSync(path);
+    service.sync();
+    expect(service.prune()).toEqual(["auth/login"]);
+    expect(service.list()).toEqual([]);
+    service.close();
+  });
+
+  it("names a matched case it will not run", () => {
+    const { root, cases } = makeProject();
+    writeCase(cases, loginCase({ status: "disabled" }));
+    const service = open(root);
+
+    expect(service.select({ ids: ["auth/login"] }).skipped).toEqual([
+      { case_id: "auth/login", reason: "disabled" },
+    ]);
+    service.close();
+  });
+
+  it("finds no integrity drift for an indented case file (#217)", () => {
+    const { root, cases } = makeProject();
+    const path = writeCase(cases, loginCase(), 4);
+    const service = open(root);
+
+    expect(service.store.integrity(service.caseFiles())).toMatchObject({
+      ok: true,
+      specDrift: [],
+    });
+
+    writeFileSync(path, readFileSync(path, "utf8").replace("Login", "Log in"), "utf8");
+    expect(service.store.integrity(service.caseFiles()).specDrift).toEqual(["auth/login"]);
+    service.close();
   });
 });

@@ -731,6 +731,12 @@ async function executeStep(
     throw new QaError("invalid_request", 'a request step needs a case with mode "http"');
   }
 
+  // An untargeted press goes to the focused element, like a person's key.
+  if (step.do === "press" && step.target === undefined && substrate.pressKey !== undefined) {
+    await substrate.pressKey(step.key);
+    return;
+  }
+
   const locator = step.target ?? { role: "textbox" };
   let view = substrate.state() ?? (await substrate.view());
   let result = await actOn(locator, step, substrate, view);

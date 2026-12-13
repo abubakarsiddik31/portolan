@@ -46,6 +46,8 @@ export type SyncReport = {
   added: string[];
   changed: string[];
   orphaned: string[];
+  /** Orphaned cases whose file came back. */
+  restored: string[];
 };
 
 export type StartRun = {
@@ -160,17 +162,67 @@ export class QaStore {
     return row === undefined ? 0 : Number(row.value);
   }
 
-  integrity(): { ok: boolean; specDrift: string[] } {
+  /**
+   * SQLite's own check, plus index drift: a case file on disk whose bytes no
+   * longer hash to the `spec_sha` recorded at sync. `spec_sha` is the hash of
+   * the raw file text, so it is compared with the file, never with the
+   * normalised `spec_json` (which differs for any indented file).
+   */
+  integrity(files: Array<{ id: string; sha: string }> = []): {
+    ok: boolean;
+    sqlite: boolean;
+    specDrift: string[];
+  } {
     const check = this.db.pragma("integrity_check", { simple: true });
-    const specDrift: string[] = [];
+    const indexed = new Map(
+      (
+        this.db
+          .prepare("SELECT id, spec_sha FROM cases WHERE status != 'orphaned'")
+          .all() as Array<{ id: string; spec_sha: string }>
+      ).map((row) => [row.id, row.spec_sha]),
+    );
+    const specDrift = files
+      .filter((file) => indexed.get(file.id) !== file.sha)
+      .map((file) => file.id);
 
-    for (const row of this.db
-      .prepare("SELECT id, spec_sha, spec_json FROM cases WHERE status != 'orphaned'")
-      .all() as Array<{ id: string; spec_sha: string; spec_json: string }>) {
-      if (sha256(row.spec_json) !== row.spec_sha) specDrift.push(row.id);
-    }
+    return { ok: check === "ok" && specDrift.length === 0, sqlite: check === "ok", specDrift };
+  }
 
-    return { ok: check === "ok" && specDrift.length === 0, specDrift };
+  /**
+   * Remove orphaned case rows. With `history`, their run results go too;
+   * without it the results stay under their case id.
+   */
+  pruneOrphans(options: { history?: boolean } = {}): string[] {
+    const ids = (
+      this.db.prepare("SELECT id FROM cases WHERE status = 'orphaned'").all() as Array<{
+        id: string;
+      }>
+    ).map((row) => row.id);
+    if (ids.length === 0) return [];
+
+    const tables = options.history === true ? this.tablesWithColumn("case_id") : [];
+    this.db.transaction(() => {
+      for (const id of ids) {
+        for (const table of tables) {
+          this.db.prepare(`DELETE FROM ${table} WHERE case_id = ?`).run(id);
+        }
+        this.db.prepare("DELETE FROM cases WHERE id = ?").run(id);
+      }
+    })();
+    return ids;
+  }
+
+  private tablesWithColumn(column: string): string[] {
+    const tables = this.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'cases'")
+      .all() as Array<{ name: string }>;
+    return tables
+      .map((table) => table.name)
+      .filter((name) =>
+        (this.db.prepare(`PRAGMA table_info(${name})`).all() as Array<{ name: string }>).some(
+          (info) => info.name === column,
+        ),
+      );
   }
 
   /** Files → index. Missing case files are marked orphaned, never deleted. */
@@ -178,6 +230,7 @@ export class QaStore {
     const now = new Date().toISOString();
     const added: string[] = [];
     const changed: string[] = [];
+    const restored: string[] = [];
     const seen = new Set<string>();
 
     const run = this.db.transaction(() => {
@@ -208,6 +261,22 @@ export class QaStore {
         }
 
         if (existing.spec_sha === item.sha) {
+          if (existing.status === "orphaned") {
+            // The file is back unchanged. Trust comes back only if the
+            // recorded verification still matches the content.
+            const back =
+              status === "disabled"
+                ? "disabled"
+                : existing.verified_sha !== null &&
+                    existing.verified_sha === caseContentSha(item.spec)
+                  ? "verified"
+                  : "draft";
+            this.db
+              .prepare("UPDATE cases SET status = ?, file_path = ?, updated_at = ? WHERE id = ?")
+              .run(back, item.path, now, item.spec.id);
+            restored.push(item.spec.id);
+            continue;
+          }
           this.db
             .prepare("UPDATE cases SET file_path = ?, updated_at = ? WHERE id = ?")
             .run(item.path, now, item.spec.id);
@@ -261,7 +330,14 @@ export class QaStore {
     });
 
     const orphaned = run();
-    return { cases: input.cases.length, suites: input.suites.length, added, changed, orphaned };
+    return {
+      cases: input.cases.length,
+      suites: input.suites.length,
+      added,
+      changed,
+      orphaned,
+      restored,
+    };
   }
 
   putCase(item: LoadedCase, options: { note?: string; status?: CaseStatus } = {}): CaseRow {

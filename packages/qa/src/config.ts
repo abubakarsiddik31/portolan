@@ -107,6 +107,8 @@ export type LoadedQaConfig = {
   file?: string;
   /** True when the file existed but had no `qa` block. */
   missingBlock: boolean;
+  /** The top-level `baseUrl` (the app `portolan init --url` recorded), when set. */
+  projectBaseUrl?: string;
   /** Set when a legacy root config was used instead of `.portolan/config.json`. */
   legacy?: {
     file: string;
@@ -141,6 +143,7 @@ export function loadQaConfig(
   let raw: Record<string, unknown> = {};
   let missingBlock = true;
   let environments: Record<string, QaEnvironment> = {};
+  let projectBaseUrl: string | undefined;
 
   if (exists) {
     let parsed: unknown;
@@ -155,6 +158,8 @@ export function loadQaConfig(
     }
 
     environments = parseEnvironments((parsed as Record<string, unknown>).environments, file);
+    const top = (parsed as Record<string, unknown>).baseUrl;
+    if (typeof top === "string" && top.length > 0) projectBaseUrl = top;
 
     const block = (parsed as Record<string, unknown>)[QA_CONFIG_KEY];
     if (block !== undefined) {
@@ -171,10 +176,16 @@ export function loadQaConfig(
     warn(legacyNotice(file, root));
   }
 
+  // With no `qa.baseUrl`, QA tests the app the project was initialised for.
+  if (raw.baseUrl === undefined && projectBaseUrl !== undefined) {
+    raw = { ...raw, baseUrl: projectBaseUrl };
+  }
+
   return {
     config: { ...mergeQaConfig(root, raw, file, env, defaults), environments },
     ...(exists ? { file } : {}),
     missingBlock,
+    ...(projectBaseUrl !== undefined ? { projectBaseUrl } : {}),
     ...(located.legacy && exists
       ? { legacy: { file, replacement: join(root, PORTOLAN_DIR, QA_CONFIG_FILE) } }
       : {}),

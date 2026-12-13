@@ -98,6 +98,29 @@ const VISUAL = `<!doctype html>
 </body>
 </html>`;
 
+/**
+ * A checkbox that behaves like a React controlled input: its state lives in
+ * script, changes only on click, and is restored on any change event the
+ * click did not cause (#227).
+ */
+const CONTROLLED = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Controlled</title></head>
+<body>
+  <label><input id="auto" type="checkbox" checked> Auto</label>
+  <output id="state">true</output>
+  <script>
+    let on = true;
+    const box = document.getElementById("auto");
+    box.addEventListener("click", () => {
+      on = !on;
+      document.getElementById("state").textContent = String(on);
+    });
+    box.addEventListener("change", () => queueMicrotask(() => { box.checked = on; }));
+  </script>
+</body>
+</html>`;
+
 const CHROME = findChrome();
 
 /**
@@ -151,6 +174,7 @@ describe.skipIf(!ENABLED)("playwright engine", () => {
         "/hidden": HIDDEN,
         "/partly-hidden": PARTLY_HIDDEN,
         "/real-modal": REAL_MODAL,
+        "/controlled": CONTROLLED,
       };
       const page = request.url === undefined ? undefined : pages[request.url];
       if (page !== undefined) {
@@ -362,6 +386,63 @@ describe.skipIf(!ENABLED)("playwright engine", () => {
     await expect(
       running.evaluate<boolean>("document.getElementById('terms').checked"),
     ).resolves.toBe(false);
+  });
+
+  it("selects an option by its visible label when no value matches (#228)", async () => {
+    const running = current();
+    await running.navigate(baseUrl);
+    const snapshot = await running.snapshot();
+
+    await running.dispatch({
+      do: "select",
+      backendNodeId: target(snapshot, "combobox", "Size"),
+      value: "Medium",
+    });
+
+    await expect(running.evaluate<string>("document.getElementById('size').value")).resolves.toBe(
+      "m",
+    );
+  });
+
+  it("names the missing option and lists the real ones (#228)", async () => {
+    const running = current();
+    await running.navigate(baseUrl);
+    const snapshot = await running.snapshot();
+
+    await expect(
+      running.dispatch({
+        do: "select",
+        backendNodeId: target(snapshot, "combobox", "Size"),
+        value: "Large",
+      }),
+    ).rejects.toMatchObject({
+      code: "option_not_found",
+      message: 'no option with value or label "Large"',
+      details: { options: ["Small (s)", "Medium (m)"] },
+    });
+  });
+
+  it("changes a controlled checkbox through a click (#227)", async () => {
+    const running = current();
+    await running.navigate(`${baseUrl}controlled`);
+    const snapshot = await running.snapshot();
+    const box = target(snapshot, "checkbox", "Auto");
+
+    await running.dispatch({ do: "uncheck", backendNodeId: box });
+    await expect(
+      running.evaluate<string>("document.getElementById('state').textContent"),
+    ).resolves.toBe("false");
+
+    // Already unchecked: no click, so the state does not flip back.
+    await running.dispatch({ do: "uncheck", backendNodeId: box });
+    await expect(
+      running.evaluate<string>("document.getElementById('state').textContent"),
+    ).resolves.toBe("false");
+
+    await running.dispatch({ do: "check", backendNodeId: box });
+    await expect(
+      running.evaluate<string>("document.getElementById('state').textContent"),
+    ).resolves.toBe("true");
   });
 
   it("throws a typed error for a missing node", async () => {

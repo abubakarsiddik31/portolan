@@ -219,9 +219,36 @@ describe("runQa doctor", () => {
     });
     const text = lines.join("\n");
 
-    expect(code).toBe(3);
+    // A warning is advice: exit 0 so `set -e` wrappers keep going (#217).
+    expect(code).toBe(0);
     expect(text).toContain("WARN cases");
     expect(text).toContain("→ run portolan qa init");
+
+    const strict = await runQa(
+      ["doctor", "--strict", "--config", join(root, ".portolan", "config.json")],
+      { out },
+    );
+    expect(strict).toBe(3);
+  });
+
+  it("warns when qa.baseUrl differs from the project's baseUrl (#218)", async () => {
+    const root = tempRoot();
+    mkdirSync(join(root, ".portolan", "qa", "cases"), { recursive: true });
+    writeFileSync(
+      join(root, ".portolan", "config.json"),
+      JSON.stringify({
+        baseUrl: "http://127.0.0.1:18081",
+        qa: { baseUrl: "http://127.0.0.1:3000", database: ":memory:" },
+      }),
+      "utf8",
+    );
+
+    const { lines, out } = capture();
+    await runQa(["doctor", "--config", join(root, ".portolan", "config.json")], { out });
+
+    expect(lines.join("\n")).toContain(
+      "WARN base_url: http://127.0.0.1:3000 (the project's baseUrl is http://127.0.0.1:18081)",
+    );
   });
 });
 

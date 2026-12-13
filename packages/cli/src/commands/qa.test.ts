@@ -252,6 +252,17 @@ describe("runQa doctor", () => {
   });
 });
 
+describe("runQa help (#219)", () => {
+  it("prints the run flags and the --json shape for qa run --help", async () => {
+    const { lines, out } = capture();
+    expect(await runQa(["run", "--help"], { out })).toBe(0);
+    const text = lines.join("\n");
+    expect(text).toContain("--timeout MS");
+    expect(text).toContain('"run_id": string');
+    expect(text).toContain("include.globs");
+  });
+});
+
 describe("runQa api", () => {
   const spec = `openapi: 3.0.3
 info: { title: Tiny API, version: "1" }

@@ -16,6 +16,8 @@ export const LocatorSchema = z.object({
   label: z.string().min(1).optional(),
   name: z.string().min(1).optional(),
   name_re: z.string().min(1).optional(),
+  /** Part of the accessible name, ignoring case: a list row's link is named by the whole row. */
+  name_contains: z.string().min(1).optional(),
   ctx: z.string().min(1).optional(),
   ordinal: z.number().int().min(0).optional(),
   test_id: z.string().min(1).optional(),
@@ -39,7 +41,27 @@ const DoStepSchema = z.discriminatedUnion("do", [
     key: z.string().min(1),
     target: LocatorSchema.optional(),
   }),
+  /** Save a PNG of the page as `<name>.png` in the run's evidence folder. */
+  z.object({
+    do: z.literal("screenshot"),
+    name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/, "a file-safe name"),
+  }),
 ]);
+
+/**
+ * How page text is compared. `text` ignores case and treats any run of
+ * whitespace (line breaks between blocks included) as one space, so CSS
+ * upper-casing or a label split across elements does not break a check.
+ */
+export const TextNormalizeSchema = z.enum(["text"]);
+
+export const ViewportSchema = z.object({
+  width: z.number().int().min(200).max(4000),
+  height: z.number().int().min(200).max(4000),
+  device_scale_factor: z.number().min(1).max(4).optional(),
+  is_mobile: z.boolean().optional(),
+});
+export type QaViewport = z.infer<typeof ViewportSchema>;
 
 /** A regex a check can compile: a bad one is a case error, not a crash mid-run. */
 const Pattern = z
@@ -257,6 +279,8 @@ export const StepSchema = z.union([
     await: z.enum(["url", "text", "visible", "absent", "value"]),
     pattern: z.string().min(1).optional(),
     contains: z.string().min(1).optional(),
+    /** For text: compare ignoring case and whitespace runs. */
+    normalize: TextNormalizeSchema.optional(),
     /** For visible, absent and value: the control to wait for. */
     target: LocatorSchema.optional(),
     /** For value: what the control's value must equal. */
@@ -279,7 +303,9 @@ export const UrlCheckSchema = z.union([
 
 export const CheckSchema = z.union([
   z.object({ url: UrlCheckSchema }),
-  z.object({ text: z.object({ contains: z.string().min(1) }) }),
+  z.object({
+    text: z.object({ contains: z.string().min(1), normalize: TextNormalizeSchema.optional() }),
+  }),
   z.object({ visible: LocatorSchema }),
   z.object({ absent: LocatorSchema }),
   z.object({ value: z.object({ target: LocatorSchema, equals: z.string() }) }),
@@ -326,7 +352,11 @@ export const QaCaseSchema = z
     mode: z.enum(["ui", "http"]).optional(),
     // The OpenAPI operation an http case exercises. Used to track drift.
     openapi: z.object({ file: z.string().min(1), operation_id: z.string().min(1) }).optional(),
+    // A browser case may start with request steps (reset state through the
+    // app's API); each runs on its own, so values they save do not carry over.
     setup: z.array(StepSchema).default([]),
+    // The browser window for this case; overrides qa.viewport.
+    viewport: ViewportSchema.optional(),
     steps: z.array(StepSchema).min(1),
     // Runs after the steps, pass or fail, to remove what the case created.
     teardown: z.array(StepSchema).optional(),
@@ -382,10 +412,10 @@ export const QaCaseSchema = z
             path: [phase, index],
           });
         }
-        if (!http && isHttp) {
+        if (!http && isHttp && phase !== "setup") {
           ctx.addIssue({
             code: "custom",
-            message: 'a request step needs mode "http"',
+            message: 'a request step needs mode "http" (a browser case may use one in setup)',
             path: [phase, index],
           });
         }
@@ -506,6 +536,12 @@ export const SuiteSchema = z.object({
     .optional(),
   continue_on_failure: z.boolean().default(true),
   repeat: z.number().int().min(1).optional(),
+  /**
+   * Requests run before and after every case the suite runs, to reset shared
+   * server state. `after_each` runs whether or not the case passed.
+   */
+  before_each: z.array(HttpStepSchema).optional(),
+  after_each: z.array(HttpStepSchema).optional(),
 });
 
 export type QaLocator = z.infer<typeof LocatorSchema>;

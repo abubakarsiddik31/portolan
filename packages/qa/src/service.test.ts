@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { mergeQaConfig } from "./config.js";
 import { authStatePath, parseEnvironments } from "./environments.js";
 import { QaService } from "./service.js";
-import { parseCase, type QaCase } from "./spec.js";
+import { caseContentSha, parseCase, type QaCase } from "./spec.js";
 import type { QaSubstrate, QaView } from "./types.js";
 
 function node(id: number, role: string, name: string): SemanticNode {
@@ -675,6 +675,99 @@ describe("QaService.sync", () => {
 
     writeFileSync(path, readFileSync(path, "utf8").replace("Login", "Log in"), "utf8");
     expect(service.store.integrity(service.caseFiles()).specDrift).toEqual(["auth/login"]);
+    service.close();
+  });
+});
+
+describe("QaService trust and coverage (#225)", () => {
+  function open(root: string): QaService {
+    const config = mergeQaConfig(root, {
+      baseUrl: "http://app",
+      database: join(root, ".portolan", "state", "qa.db"),
+    });
+    return new QaService(config, { createSubstrate: () => new FakeApp("Login") });
+  }
+
+  it("trusts a committed verification record only when asked, and only while it matches", () => {
+    const { root, cases } = makeProject();
+    const path = writeCase(cases, loginCase());
+    // What qa verify writes into the file, made by hand.
+    const verified = {
+      ...loginCase(),
+      status: "verified",
+      verifyRuns: 3,
+      verifiedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const sha = caseContentSha(loginCase());
+    writeFileSync(path, `${JSON.stringify({ ...verified, verifiedSha: sha }, null, 2)}\n`, "utf8");
+    const service = open(root);
+
+    expect(service.select({ ids: ["auth/login"] }).trusted).toEqual([]);
+    expect(service.select({ ids: ["auth/login"], trustCommitted: true })).toMatchObject({
+      trusted: ["auth/login"],
+      trustedFromFile: ["auth/login"],
+    });
+
+    // An edit after verification breaks the record.
+    writeFileSync(
+      path,
+      `${JSON.stringify({ ...verified, title: "Login, edited", verifiedSha: sha }, null, 2)}\n`,
+      "utf8",
+    );
+    expect(service.select({ ids: ["auth/login"], trustCommitted: true }).trusted).toEqual([]);
+    service.close();
+  });
+
+  it("lists every map op with the cases that use it", () => {
+    const { root, cases } = makeProject();
+    const mapDir = join(root, ".portolan", "maps", "app");
+    mkdirSync(mapDir, { recursive: true });
+    writeFileSync(
+      join(mapDir, "v1.json"),
+      JSON.stringify({
+        site: "app",
+        origins: ["http://app"],
+        version: 1,
+        states: [{ id: "home", url: "/", marks: [{ role: "heading", name: "Home" }] }],
+        ops: ["open_inbox", "search"].map((name) => ({
+          name,
+          version: 1,
+          summary: `${name} page`,
+          params: { type: "object", properties: {}, additionalProperties: false },
+          returns: { type: "object", properties: {}, additionalProperties: false },
+          from: ["home"],
+          to: ["home"],
+          post: [],
+          effect: "read",
+          impls: [
+            {
+              tier: "ui",
+              steps: [{ do: "click", target: { role: "button", name: "Go" } }],
+              extract: { kind: "none" },
+            },
+          ],
+          status: "verified",
+        })),
+        entities: {},
+        compiled_from: [],
+        verified_at: "2026-12-01T00:00:00.000Z",
+      }),
+      "utf8",
+    );
+    writeCase(
+      cases,
+      loginCase({
+        map: { site: "app", version: 1, op: "open_inbox" },
+        steps: [{ op: "open_inbox" }],
+      }),
+    );
+    const service = open(root);
+
+    const ops = service.coverage().filter((item) => item.kind === "op");
+    expect(ops).toEqual([
+      { kind: "op", key: "app.open_inbox", covered_by: ["auth/login"] },
+      { kind: "op", key: "app.search", covered_by: [] },
+    ]);
     service.close();
   });
 });

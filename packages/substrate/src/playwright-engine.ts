@@ -67,6 +67,8 @@ export type PlaywrightEngineOptions = {
    * password.
    */
   storageState?: BrowserContextOptions["storageState"];
+  /** The window size, and whether it emulates a phone (touch, mobile meta viewport). */
+  viewport?: { width: number; height: number; deviceScaleFactor?: number; isMobile?: boolean };
   /**
    * When `storageState` is a file, merge the browser's session back into it
    * on `close()`. An app that rotates its refresh token on every use would
@@ -394,6 +396,17 @@ export class PlaywrightEngine implements Engine {
           ? { serviceWorkers: "block" as const }
           : {}),
         ...(options.storageState !== undefined ? { storageState: options.storageState } : {}),
+        ...(options.viewport !== undefined
+          ? {
+              viewport: { width: options.viewport.width, height: options.viewport.height },
+              ...(options.viewport.deviceScaleFactor !== undefined
+                ? { deviceScaleFactor: options.viewport.deviceScaleFactor }
+                : {}),
+              ...(options.viewport.isMobile !== undefined
+                ? { isMobile: options.viewport.isMobile, hasTouch: options.viewport.isMobile }
+                : {}),
+            }
+          : {}),
       });
       if (options.readOnly === true || options.readOnly === "actions") {
         await context.route("**/*", (route) => {

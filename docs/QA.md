@@ -8,6 +8,34 @@
 | **Non-goal** | A test-management web app, hosting, scheduling, RBAC, or a TestRail/Xray/Zephyr clone. |
 | **Read first** | ADR-002 (map runtime), ADR-003 (MCP executes, Skills teach), ADR-009 (G0 first), [qa/careerkor/improvements.md](./qa/careerkor/improvements.md) item 6 |
 
+## Five facts every first case needs
+
+Read these before writing a first case; the rest of this file is the design.
+
+1. **One file per case**, `.portolan/qa/cases/<id>.json`, and the `id` must
+   match the path (`auth/login` lives at `cases/auth/login.json`).
+2. **Run with a selector**: `--case ID`, `--tag T`, `--suite NAME`, `--changed`
+   or `--all`. A case's own `suite` field selects nothing; `--suite NAME` reads
+   the suite file `.portolan/qa/suites/NAME.json`, whose `include.globs` match
+   case **ids** (`auth/*`), not file paths. `portolan qa <command> --help`
+   lists each command's flags.
+3. **A new case is a draft.** `qa run` skips drafts unless you pass
+   `--allow-unverified`; `qa verify` replays a case three times and records it
+   as verified. That record is local, so a fresh clone (CI) starts with none:
+   pass `--allow-unverified`, or `--trust-committed` to accept the
+   verification `qa verify` wrote into the committed case file (section 8).
+4. **A write case needs a map link**: `"map": { site, version, op }`, or
+   `"map": { site, pending: "<why there is no op yet>" }`.
+5. **Matching is exact by default.** `name` is the whole accessible name; use
+   `name_contains` for part of it. Page text is case-sensitive; add
+   `"normalize": "text"` to a text check to ignore case and line breaks. A `url`
+   pattern is checked against the path unless it contains `\?` or `#`. While
+   writing, `qa run --timeout 2000` makes a wrong expectation fail fast.
+
+`qa run --json` prints the run itself (`run_id`, `summary`, `results`,
+`skipped`, `trusted_from_file`; see `portolan qa run --help`), not the MCP
+envelope in section 9.1.
+
 ## 1. The bet
 
 A developer installs one tool, points it at their running app, and their coding
@@ -482,6 +510,17 @@ draft ──qa verify (N fresh replays, all pass)──▶ verified (DB record)
 - Editing a verified case changes its content hash; the next sync demotes it
   to `draft`.
 - `qa repair` may edit a case, but the result is `draft` until re-verified.
+- A case whose file disappears is `orphaned`; it comes back on the next sync
+  when its file returns (verified again only if the content still matches the
+  recorded hash). `qa sync --prune` removes orphaned rows. `qa run` names every
+  matched case it did not run (orphaned, disabled, quarantined) in `skipped`.
+- **Committed verification (opt-in).** `qa verify` also writes `verifiedSha`
+  into the case file. `qa run --trust-committed` (or `qa.trustCommitted`)
+  accepts a case whose file carries a `verifiedSha` equal to its content hash,
+  for CI on a fresh clone that has no database. The default stays DB-only: a
+  file is a claim an agent could write, so this flag is for an operator whose
+  review of the PR diff is the gate. The MCP tools do not offer it. See ADR-012a
+  in DECISIONS.md.
 
 ## 9. Agent surface
 
@@ -516,8 +555,9 @@ All results use the existing envelope: `{ ok, result | error, next? }`.
 portolan qa init [--dir DIR] [--base-url URL] [--mcp] [--force] [--json]
 portolan qa list [--suite S] [--tag T] [--status S] [--json]
 portolan qa plan [--changed] [--base REF] [--max N] [--json]
-portolan qa run [--changed|--suite S|--case ID...|--tag T] [--repeat N] [--json]
+portolan qa run [--changed|--suite S|--case ID...|--tag T|--all] [--repeat N] [--json]
                  [--reporter json|junit|md] [--out PATH] [--allow-unverified]
+                 [--trust-committed] [--timeout MS] [--evidence failures|all|none]
 portolan qa result <run_id> [--case ID] [--json]
 portolan qa case read <id> [--json]
 portolan qa case write <file> [--json]
@@ -527,8 +567,8 @@ portolan qa verify [--suite S|--case ID...] [--repeat N]
 portolan qa repair <case_id> [--from-run RUN]
 portolan qa coverage [--json]
 portolan qa report <run_id> [--format md|json|junit] [--out PATH]
-portolan qa sync
-portolan qa doctor [--json]
+portolan qa sync [--prune | --prune-history] [--json]
+portolan qa doctor [--strict] [--json]
 portolan qa mcp
 portolan qa api init --spec FILE|URL
 portolan qa api plan|generate|sync|coverage [--latency-ms N] [--max-invalid N]
@@ -536,7 +576,9 @@ portolan qa api plan|generate|sync|coverage [--latency-ms N] [--max-invalid N]
 ```
 
 Exit codes: `0` pass, `1` test failure, `2` usage/config error, `3` harness
-error (browser missing, app unreachable).
+error (browser missing, app unreachable). `qa doctor` exits `0` with warnings
+(each prints a fix) and `3` only for a failed check such as a corrupt database;
+`--strict` makes warnings exit `3` too.
 
 ### 9.3 Harness init
 
@@ -856,7 +898,7 @@ person re-running `auth login`.
 | Risk | Mitigation |
 |---|---|
 | Dual source of truth (files + DB) drifts | DB stores `spec_sha`; `qa sync` reconciles; `qa doctor` fails on drift; files are canonical for specs, DB for trust and history |
-| A forged `verified` in a file | DB-derived trust: file status is ignored except `disabled`; only a DB `verified_sha` from `qa verify` counts |
+| A forged `verified` in a file | DB-derived trust: file status is ignored except `disabled`; only a DB `verified_sha` from `qa verify` counts. `--trust-committed` is an operator opt-in for CI, never offered over MCP |
 | Secrets leak into evidence/DB | Redact before write; cap `expected`/`actual`; no raw fill values in events; screenshots off by default |
 | Per-attempt browser cost (N cases × verify repeat) | M1 keeps `repeat` small; auth-fixture `storageState` reuse is M2. Do not cite a shared-session runner as isolation |
 | Crowded category (Playwright, mabl, Testim, testRigor) | Differentiate on agent-native discovery, typed evidence, map reuse, and drift repair — not on case management |

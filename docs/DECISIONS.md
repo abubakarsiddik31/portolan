@@ -742,6 +742,35 @@ pytest, vitest, Playwright and Schemathesis.
 
 ---
 
+## ADR-012a — CI may opt in to the committed verification record
+
+**Status:** Accepted (2026-12-13). Amends ADR-010's "trust must be database-derived".
+
+**Context.** The 0.5.0 field report (#225) found that a repository can never
+have verified cases in CI: verification lives in the local SQLite database,
+which is not committed, so a fresh clone sees every case as a draft and must
+run with `--allow-unverified`. That flag runs everything, verified or not.
+`qa verify` already writes `verifiedSha` (the content hash it verified) into
+the case file, but sync ignores it, by design.
+
+**Decision.** Keep the database as the only default source of trust. Add an
+operator opt-in, `qa run --trust-committed` (or `qa.trustCommitted` in the
+config), that also trusts a case whose committed file carries a `verifiedSha`
+equal to its current content hash. Runs report these cases separately
+(`trusted_from_file`). The MCP tools do not expose the option.
+
+**Rationale.** The threat ADR-010 guards against is an agent writing a badge
+it never earned. In CI the badge arrives through a pull request, where the
+diff that adds or changes `verifiedSha` is reviewed by a person; that review
+is the gate the database cannot provide on a clone. Keeping it opt-in and out
+of MCP means an agent loop still cannot switch trust sources. Any edit to the
+case after verification breaks the hash, so a stale claim is a draft.
+
+**Alternatives rejected.** A separate committed `verified.json`: the hash is
+already in the case file, and a second file would drift from it. Signing the
+record: a key in CI is a key an agent with the repo can use, so it adds
+machinery without changing who can forge it.
+
 ## Related decisions (one-line rationale)
 
 | Decision | Why |

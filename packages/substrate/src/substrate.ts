@@ -158,6 +158,12 @@ export type SubstrateOptions = {
    */
   settleBudgetMs?: number;
   /**
+   * How long the captured page must stay unchanged, with no request in
+   * flight, to count as settled. Default 750 ms, which every step pays even on
+   * a fast app; a local app with no late rendering can lower it.
+   */
+  quietMs?: number;
+  /**
    * What a ready page shows, for apps whose pages go quiet before their
    * content arrives: a CSS selector (`main table`, `[data-ready]`), or
    * `text=<words>` for visible text. A settle waits for it as well as for a
@@ -186,6 +192,7 @@ export class Substrate {
   private readonly registry = new RefRegistry();
   private readonly guard: EgressGuard | undefined;
   private readonly settleBudgetMs: number;
+  private readonly quietMs: number;
   private readonly waitFor: string | undefined;
   private readonly relogin: SubstrateOptions["relogin"];
   private relogged = false;
@@ -205,6 +212,7 @@ export class Substrate {
         ? undefined
         : new EgressGuard(options.policy, options.onBlocked, options.resolve);
     this.settleBudgetMs = options.settleBudgetMs ?? 8_000;
+    this.quietMs = options.quietMs ?? 750;
     this.waitFor = options.waitFor;
     this.relogin = options.relogin;
   }
@@ -226,7 +234,7 @@ export class Substrate {
    * caller receives whatever is on the page, marked `unsettled`.
    */
   async settle(waitFor: string | false | undefined = this.waitFor): Promise<SubstrateView> {
-    const QUIET_MS = 750;
+    const QUIET_MS = this.quietMs;
     const deadline = Date.now() + this.settleBudgetMs;
     const wanted = waitFor === false ? undefined : waitFor;
     let view = await this.view();

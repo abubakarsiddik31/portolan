@@ -100,4 +100,36 @@ describe("loadQaConfig", () => {
     writeFileSync(path, JSON.stringify({ qa: { repeat: 0 } }), "utf8");
     expect(() => loadQaConfig(path, {}, { warn: false })).toThrow(/repeat/);
   });
+
+  it("inherits the top-level baseUrl and reads viewport, quietMs and trustCommitted", () => {
+    const root = mkdtempSync(join(tmpdir(), "portolan-qa-config-"));
+    mkdirSync(join(root, ".portolan"), { recursive: true });
+    const path = join(root, ".portolan", "config.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        baseUrl: "http://127.0.0.1:18081",
+        qa: {
+          viewport: { width: 390, height: 844, is_mobile: true },
+          quietMs: 200,
+          trustCommitted: true,
+        },
+      }),
+      "utf8",
+    );
+
+    const loaded = loadQaConfig(path, {});
+    expect(loaded.config.baseUrl).toBe("http://127.0.0.1:18081");
+    expect(loaded.projectBaseUrl).toBe("http://127.0.0.1:18081");
+    expect(loaded.config.viewport).toEqual({ width: 390, height: 844, is_mobile: true });
+    expect(loaded.config.quietMs).toBe(200);
+    expect(loaded.config.trustCommitted).toBe(true);
+  });
+
+  it("rejects a viewport without a size", () => {
+    const root = mkdtempSync(join(tmpdir(), "portolan-qa-config-"));
+    const path = join(root, "portolan.config.json");
+    writeFileSync(path, JSON.stringify({ qa: { viewport: { width: 390 } } }), "utf8");
+    expect(() => loadQaConfig(path, {}, { warn: false })).toThrow(/viewport/);
+  });
 });

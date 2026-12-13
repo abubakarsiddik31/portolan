@@ -2,7 +2,7 @@ import type { SemanticNode, Snapshot } from "@abubakarsiddiik/substrate";
 import { buildRefMap } from "@abubakarsiddiik/substrate";
 import { describe, expect, it } from "vitest";
 
-import { evaluateCheck, matchUrl } from "./checks.js";
+import { evaluateCheck, findNodes, matchUrl } from "./checks.js";
 import type { QaSubstrate, QaView } from "./types.js";
 
 function node(id: number, role: string, name: string): SemanticNode {
@@ -92,5 +92,48 @@ describe("matchUrl", () => {
       message: 'url query missing was absent, expected "x"',
     });
     expect(matchUrl({ hash: "details" }, url)).toMatchObject({ ok: false });
+  });
+});
+
+describe("text and locator matching (#220)", () => {
+  const shouting = {
+    read: async () => ({ text: "1–100 OF 122\nMATCHING PAGES" }),
+  } as unknown as QaSubstrate;
+
+  it("ignores case and line breaks only when asked, and says so when it would help", async () => {
+    const plain = await evaluateCheck({
+      check: { text: { contains: "1–100 of 122 matching pages" } },
+      view: view([]),
+      substrate: shouting,
+    });
+    expect(plain.ok).toBe(false);
+    if (!plain.ok) expect(plain.message).toContain('add "normalize": "text"');
+
+    const normalized = await evaluateCheck({
+      check: { text: { contains: "1–100 of 122 matching pages", normalize: "text" } },
+      view: view([]),
+      substrate: shouting,
+    });
+    expect(normalized.ok).toBe(true);
+  });
+
+  it("finds a link by part of its name, then applies the ordinal", () => {
+    const nodes = [
+      node(1, "link", "CAP theorem A note on consistency concepts 2026-12-01"),
+      node(2, "link", "Calvin paper Read later inbox 2026-12-02"),
+      node(3, "link", "Cap tables Funding notes 2026-12-03"),
+    ];
+    expect(findNodes(nodes, { role: "link", name_contains: "cap t" }).map((n) => n.nodeId)).toEqual(
+      ["n1", "n3"],
+    );
+    expect(
+      findNodes(nodes, { role: "link", name_contains: "cap t", ordinal: 1 }).map((n) => n.nodeId),
+    ).toEqual(["n3"]);
+  });
+
+  it("says when a path-only url pattern would match the query", () => {
+    const outcome = matchUrl("cat=entities", "http://app/pages?cat=entities");
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.message).toContain("matches the full URL");
   });
 });

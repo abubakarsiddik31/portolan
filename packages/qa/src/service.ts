@@ -32,16 +32,19 @@ import {
   type RunOutcome,
   replaySteps,
   runCases,
+  type SuiteHooks,
 } from "./runner.js";
 import {
   caseContentSha,
   caseMatchesSuite,
+  effectiveStatus,
   type LoadedCase,
   loadCases,
   loadSuites,
   type QaCase,
   type QaLocator,
   type QaSuite,
+  type QaViewport,
   readCaseFile,
   writeCaseFile,
 } from "./spec.js";
@@ -64,6 +67,13 @@ export type Selection = {
   baseRef?: string;
   includeQuarantined?: boolean;
   max?: number;
+  /**
+   * Also trust a case whose committed file carries a `verifiedSha` that
+   * matches its content (written by `qa verify`). Off by default: a file is a
+   * claim anyone can edit. For CI on a fresh clone, where the database that
+   * records local verification does not exist, and the PR diff is reviewed.
+   */
+  trustCommitted?: boolean;
 };
 
 export type ResolvedSelection = {
@@ -71,6 +81,8 @@ export type ResolvedSelection = {
   plan?: Plan;
   trusted: string[];
   unverified: string[];
+  /** Trusted only because of `trustCommitted`: their file's verification record. */
+  trustedFromFile: string[];
   /** Cases the selection matched but that will not run, and why. Never silent. */
   skipped: SkippedCase[];
 };
@@ -86,6 +98,8 @@ export type RunOptions = {
   allowUnverified?: boolean;
   evidence?: "failures" | "all" | "none";
   trigger?: string;
+  /** How long a step or check waits before it fails; overrides qa.timeoutMs. */
+  timeoutMs?: number;
 };
 
 export type RunResult = {
@@ -94,6 +108,8 @@ export type RunResult = {
   results: CaseResult[];
   /** Matched cases that were not run (orphaned, disabled, quarantined). */
   skipped: SkippedCase[];
+  /** Cases trusted from their committed verification record (`--trust-committed`). */
+  trusted_from_file: string[];
 };
 
 export type VerifyReport = {
@@ -500,12 +516,23 @@ export class QaService {
     chosen = chosen.filter((item) => !excluded.has(item.spec.id));
     if (selection.max !== undefined) chosen = chosen.slice(0, selection.max);
 
-    const trusted = chosen
-      .filter((item) => {
-        const row = rows.get(item.spec.id);
-        return row?.status === "verified" && row.verified_sha === caseContentSha(item.spec);
-      })
-      .map((item) => item.spec.id);
+    const inDatabase = new Set(
+      chosen
+        .filter((item) => {
+          const row = rows.get(item.spec.id);
+          return row?.status === "verified" && row.verified_sha === caseContentSha(item.spec);
+        })
+        .map((item) => item.spec.id),
+    );
+    const trustCommitted = selection.trustCommitted ?? this.config.trustCommitted;
+    const trustedFromFile = trustCommitted
+      ? chosen
+          .filter(
+            (item) => !inDatabase.has(item.spec.id) && effectiveStatus(item.spec) === "verified",
+          )
+          .map((item) => item.spec.id)
+      : [];
+    const trusted = [...inDatabase, ...trustedFromFile];
     const trustedSet = new Set(trusted);
     const unverified = chosen
       .filter((item) => !trustedSet.has(item.spec.id))
@@ -516,6 +543,7 @@ export class QaService {
       ...(plan !== undefined ? { plan } : {}),
       trusted,
       unverified,
+      trustedFromFile,
       skipped,
     };
   }
@@ -531,6 +559,8 @@ export class QaService {
       }),
     );
     const resolved = { ...selected, cases: selected.cases.filter((spec) => !broken.has(spec.id)) };
+    const hooks =
+      selection.suite === undefined ? undefined : suiteHooks(this.suite(selection.suite));
     const run = this.store.startRun({
       base_url: target.baseUrl,
       trigger: options.trigger ?? "manual",
@@ -556,10 +586,12 @@ export class QaService {
         headless: this.config.headless,
         ...(this.config.chrome !== undefined ? { executablePath: this.config.chrome } : {}),
         ...(this.createSubstrate !== undefined ? { createSubstrate: this.createSubstrate } : {}),
-        timeoutMs: this.config.timeoutMs,
+        timeoutMs: options.timeoutMs ?? this.config.timeoutMs,
         evidence: options.evidence ?? this.config.evidence,
         evidenceRoot: this.config.runs,
         runId: run.id,
+        ...this.browserOptions(),
+        ...(hooks !== undefined ? { hooks } : {}),
         allowUnverified: options.allowUnverified ?? this.config.allowUnverified,
         trusted: resolved.trusted,
         screenshot: this.config.screenshot,
@@ -621,6 +653,7 @@ export class QaService {
       summary: outcome.summary,
       results: redacted,
       skipped: selected.skipped,
+      trusted_from_file: selected.trustedFromFile,
     };
   }
 
@@ -632,6 +665,8 @@ export class QaService {
     const resolved = this.select(selection);
     const repeat = options.repeat ?? this.config.verifyRepeat;
     const reports: VerifyReport[] = [];
+    const hooks =
+      selection.suite === undefined ? undefined : suiteHooks(this.suite(selection.suite));
 
     for (const spec of resolved.cases) {
       const results: CaseResult[] = [];
@@ -646,6 +681,8 @@ export class QaService {
           ...(this.config.chrome !== undefined ? { executablePath: this.config.chrome } : {}),
           ...(this.createSubstrate !== undefined ? { createSubstrate: this.createSubstrate } : {}),
           timeoutMs: this.config.timeoutMs,
+          ...this.browserOptions(),
+          ...(hooks !== undefined ? { hooks } : {}),
           evidence: "none",
           allowUnverified: true,
           trusted: [spec.id],
@@ -737,7 +774,46 @@ export class QaService {
       covered_by,
     }));
 
-    this.store.putCoverage("current", entries);
+    const all = [...entries, ...this.opCoverage(cases)];
+    this.store.putCoverage("current", all);
+    return all;
+  }
+
+  /**
+   * Every op in the latest map of each site, with the cases that use it: as
+   * the case's map link, or as an `op` step in setup or steps. An op with no
+   * case is listed with an empty `covered_by`, so the gap is visible.
+   */
+  private opCoverage(
+    cases: LoadedCase[],
+  ): Array<{ kind: string; key: string; covered_by: string[] }> {
+    if (!existsSync(this.config.maps)) return [];
+    const used = new Map<string, string[]>();
+    const add = (site: string, op: string, id: string) => {
+      const key = `${site}.${op}`;
+      const list = used.get(key) ?? [];
+      if (!list.includes(id)) used.set(key, [...list, id]);
+    };
+
+    for (const item of cases) {
+      const site = item.spec.map?.site;
+      if (site === undefined) continue;
+      if (item.spec.map !== undefined && "op" in item.spec.map)
+        add(site, item.spec.map.op, item.spec.id);
+      for (const step of [...item.spec.setup, ...item.spec.steps]) {
+        if ("op" in step) add(site, step.op, item.spec.id);
+      }
+    }
+
+    const entries: Array<{ kind: string; key: string; covered_by: string[] }> = [];
+    for (const site of readdirSync(this.config.maps, { withFileTypes: true })) {
+      if (!site.isDirectory()) continue;
+      const map = this.loadMap(site.name);
+      for (const op of map?.ops ?? []) {
+        const key = `${site.name}.${op.name}`;
+        entries.push({ kind: "op", key, covered_by: used.get(key) ?? [] });
+      }
+    }
     return entries;
   }
 
@@ -855,6 +931,14 @@ export class QaService {
     return undefined;
   }
 
+  /** Window size and settle window from config, for every browser this service opens. */
+  private browserOptions(): { viewport?: QaViewport; quietMs?: number } {
+    return {
+      ...(this.config.viewport !== undefined ? { viewport: this.config.viewport } : {}),
+      ...(this.config.quietMs !== undefined ? { quietMs: this.config.quietMs } : {}),
+    };
+  }
+
   private suite(name: string): QaSuite {
     const suite = loadSuites(this.config.suites).find((item) => item.spec.name === name);
     if (suite === undefined) {
@@ -953,5 +1037,13 @@ function mergeReports(before: SyncReport, after: SyncReport): SyncReport {
     changed: union(before.changed, after.changed),
     orphaned,
     restored,
+  };
+}
+
+function suiteHooks(suite: QaSuite): SuiteHooks | undefined {
+  if (suite.before_each === undefined && suite.after_each === undefined) return undefined;
+  return {
+    ...(suite.before_each !== undefined ? { before_each: suite.before_each } : {}),
+    ...(suite.after_each !== undefined ? { after_each: suite.after_each } : {}),
   };
 }
